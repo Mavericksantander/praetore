@@ -488,6 +488,40 @@ can still open the page and read what it shows, tool arguments included,
 so run it only while you are using it. Texts are in Spanish, English and
 Portuguese.
 
+### Keeping the dashboard on without a terminal (macOS)
+
+From the release after 0.3.7. `praetore-mcp dashboard` stops when its
+terminal closes. On macOS, `service install` keeps it running for your
+user:
+
+```sh
+praetore-mcp service install --dry-run
+praetore-mcp service install --yes
+praetore-mcp service status
+```
+
+It writes `~/Library/LaunchAgents/praetore-mcp.dashboard.plist`, a launchd
+agent that runs this binary's `dashboard` for your home on port 8787
+(`--port N` for another). The agent starts at each login and again after
+a crash, and the page stays at `http://127.0.0.1:8787/`. `install` says it
+is running only after the page answers; if the port is taken or the page
+does not answer, it removes what it wrote and says why.
+
+Read this before you install it:
+
+- While it is installed, any local process of any user can open the page
+  and read what it shows, tool names and arguments included, at any time.
+  Running `dashboard` in a terminal limits that to the time you use it.
+- The page it serves has no heads to compare with, so it shows verify's
+  UNANCHORED level.
+- Keep the binary outside Desktop, Documents and Downloads. macOS can hold
+  a program kept there when launchd starts it, and the page never answers.
+- The agent can run nothing but the read-only dashboard. Approving a held
+  call still needs `praetore-mcp approve` in a terminal.
+
+`praetore-mcp service uninstall --yes` stops it and removes the file. On
+Linux and Windows the command is refused.
+
 ### A report of each session
 
 From 0.3.6, when a `wrap` session ends (the client or the server closes,
