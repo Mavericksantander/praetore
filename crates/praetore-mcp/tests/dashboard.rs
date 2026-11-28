@@ -534,6 +534,131 @@ fn cli_has_no_way_to_pick_another_address() {
     }
 }
 
+/// A running `dashboard`. Its stdout stays open until `stop`: the process
+/// prints more lines after the first, and would be killed by a closed pipe.
+struct RunningDashboard {
+    child: std::process::Child,
+    port: u16,
+    _stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl RunningDashboard {
+    fn stop(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+/// Starts `dashboard` and reads its first stdout line. `Ok` when it started
+/// (the line names the address it listens on). `Err(output)` when it exited
+/// without that line.
+fn start_dashboard(args: &[&str]) -> Result<RunningDashboard, Output> {
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new(bin())
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    let port = first
+        .trim()
+        .strip_prefix("praetore-mcp dashboard (read-only): http://127.0.0.1:")
+        .and_then(|rest| rest.trim_end_matches('/').parse::<u16>().ok());
+    match port {
+        Some(port) => Ok(RunningDashboard {
+            child,
+            port,
+            _stdout: stdout,
+        }),
+        None => Err(child.wait_with_output().unwrap()),
+    }
+}
+
+/// `dashboard` takes the heads `verify` takes. A value `verify` refuses as
+/// a usage error is the same usage error, with the same message, and the
+/// dashboard does not start.
+#[test]
+fn dashboard_refuses_exactly_the_head_values_verify_refuses() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("home");
+    let dir = root.to_str().unwrap();
+    assert!(run(&["init", "--dir", dir], "").status.success());
+    let hex = "a".repeat(64);
+    for option in ["--expected-head", "--expected-approval-head"] {
+        for value in ["zz", "", "NONE", &hex.to_uppercase(), &hex[1..]] {
+            let verify = run(&["verify", "--dir", dir, option, value], "");
+            assert_eq!(verify.status.code(), Some(2), "{option} {value:?}");
+            let refused =
+                match start_dashboard(&["dashboard", "--dir", dir, "--port", "0", option, value]) {
+                    Ok(running) => {
+                        running.stop();
+                        panic!("dashboard started with {option} {value:?}");
+                    }
+                    Err(output) => output,
+                };
+            assert_eq!(refused.status.code(), Some(2), "{option} {value:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&refused.stderr),
+                String::from_utf8_lossy(&verify.stderr),
+                "{option} {value:?}"
+            );
+        }
+    }
+}
+
+/// A home with no journals yet, anchored with `none` for both: `verify`
+/// says OK, and a dashboard started with the same two values starts and
+/// serves the anchored level.
+#[test]
+fn dashboard_started_with_none_for_both_heads_is_anchored_as_verify_is() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("home");
+    let dir = root.to_str().unwrap();
+    assert!(run(&["init", "--dir", dir], "").status.success());
+    let heads = [
+        "--expected-head",
+        "none",
+        "--expected-approval-head",
+        "none",
+    ];
+
+    let mut args = vec!["verify", "--dir", dir];
+    args.extend(heads);
+    let verify = run(&args, "");
+    assert_eq!(verify.status.code(), Some(0), "{verify:?}");
+    assert!(
+        String::from_utf8_lossy(&verify.stdout).starts_with("OK "),
+        "{verify:?}"
+    );
+
+    let mut args = vec!["dashboard", "--dir", dir, "--port", "0"];
+    args.extend(heads);
+    let running = start_dashboard(&args).unwrap_or_else(|output| {
+        panic!(
+            "dashboard did not start: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    let port = running.port;
+    let response = http(
+        port,
+        &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    running.stop();
+    let body = response.split("\r\n\r\n").nth(1).unwrap();
+    let state: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(state["verify"]["status"], "ok", "{}", state["verify"]);
+    assert_eq!(
+        state["verify"]["assurance"], "anchored",
+        "{}",
+        state["verify"]
+    );
+}
+
 fn http(port: u16, request: &str) -> String {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     stream.write_all(request.as_bytes()).unwrap();

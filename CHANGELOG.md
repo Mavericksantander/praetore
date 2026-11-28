@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- **praetore-mcp: `dashboard` accepts the head values `verify` accepts.**
+  `dashboard --expected-head none` and `--expected-approval-head none`
+  were refused with "must be 64 lowercase hex characters", while `verify`
+  takes `none` for a journal that must not exist yet. A home with no
+  approval journal could therefore never be anchored in the dashboard.
+  `dashboard` had its own copy of the check; it now runs the one `verify`
+  and `report` run, and prints the same usage error.
+
 ## 0.3.7 - 2026-11-26
 
 ### Added
