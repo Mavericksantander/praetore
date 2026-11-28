@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **praetore-mcp: `policy suggest` proposes a first rule for each tool of a
+  server.** It starts the MCP server as `policy coverage` does (initialize
+  and tools/list, no tools/call) and prints, per tool, ALLOW when the tool
+  only shows signs of reading, REQUIRE_APPROVAL when anything says it
+  changes, sends or runs something, and no rule (default deny) when
+  nothing says either. The signs are the words of the tool's name and the
+  MCP annotations `readOnlyHint` and `destructiveHint`, which the server
+  writes about itself: they are not a review of the tool. Any sign of a
+  change wins over every sign of reading. A tool the policy already
+  decides and a `safety*` tool are left as they are. Without `--apply`
+  nothing is written; with it the rules are added as one change, after a
+  confirmation, named `suggested-SERVER-TOOL`.
+
 ## 0.3.7 - 2026-11-26
 
 ### Added

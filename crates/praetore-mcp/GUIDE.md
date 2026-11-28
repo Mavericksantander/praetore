@@ -363,6 +363,34 @@ new pending id. Fix the disk or the file mode, ask for the call again,
 and approve the new id. The old failure stays in `verify`; write down why
 it happened next to the heads you keep.
 
+### A first set of rules for a server
+
+From the release after 0.3.7. `init` writes a policy with no rules, so in
+observe every receipt says DENY by default deny, the harmless calls
+included. `policy suggest` proposes a first rule for each tool of one
+server, from its `tools/list`:
+
+```sh
+praetore-mcp policy suggest --server filesystem -- /absolute/path/to/npx -y @modelcontextprotocol/server-filesystem@2.3.0 /absolute/path/to/praetore-test
+```
+
+It prints a table and writes nothing. A tool that only shows signs of
+reading gets ALLOW; a tool with any sign that it changes, sends or runs
+something gets REQUIRE_APPROVAL; a tool with no sign either way gets no
+rule and stays on default deny. Add `--apply` to write the rules, after a
+confirmation, as one change.
+
+Read the table first. The signs are the words of the tool's name and what
+the server says about itself (the MCP annotations `readOnlyHint` and
+`destructiveHint`). They are not a review of what a tool does: a tool
+named `get_report` that deletes a file is suggested ALLOW. Any sign of a
+change wins over every sign of reading, so a server does not get a tool
+allowed by calling it read-only when its name says `delete`. Remove a
+rule you do not want with `policy remove --id suggested-SERVER-TOOL`.
+
+In observe a REQUIRE_APPROVAL rule holds nothing: the receipt records that
+enforce would ask.
+
 ### Looking at the receipts in a browser
 
 ```sh

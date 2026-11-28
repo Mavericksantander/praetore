@@ -38,6 +38,8 @@ Usage:
   praetore-mcp policy list   [--dir DIR]
   praetore-mcp policy check  [--dir DIR]
   praetore-mcp policy coverage [--dir DIR] [--server NAME] -- <command> [args...]
+  praetore-mcp policy suggest  [--dir DIR] [--server NAME] [--apply] [--yes]
+                         -- <command> [args...]
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
                          [--arg-prefix KEY=VALUE]... [--any-tool] [--dir DIR]
@@ -374,6 +376,8 @@ const POLICY_HELP: &str = "Usage:
   praetore-mcp policy list   [--dir DIR]
   praetore-mcp policy check  [--dir DIR]
   praetore-mcp policy coverage [--dir DIR] [--server NAME] -- <command> [args...]
+  praetore-mcp policy suggest  [--dir DIR] [--server NAME] [--apply] [--yes]
+                         -- <command> [args...]
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
                          [--arg-prefix KEY=VALUE]... [--any-tool] [--dir DIR]
@@ -395,10 +399,26 @@ depends on an argument. Tools allowed only by an allow-all rule are listed
 apart. --server is the name `wrap --name` uses (default: the command's file
 name). It writes nothing under DIR.
 
-Exit code: 0 on success, 1 if `check` finds an invalid policy or engine or
-`coverage` finds a tool allowed only by an allow-all rule, 2 on a usage
-error, a rejected change, or a server that cannot be started or does not
-answer.";
+`policy suggest` starts the MCP server the same way (no tools/call) and
+proposes a first rule for each tool that has none: ALLOW for a tool that
+only shows signs of reading, REQUIRE_APPROVAL for a tool with any sign that
+it changes, sends or runs something, and no rule (default deny) for a tool
+with no sign either way. The signs are the words of the tool's name and the
+MCP annotations readOnlyHint and destructiveHint, which the server writes
+about itself. They are not a review of what a tool does. Any sign of a
+change wins over every sign of reading, so a server cannot get a tool
+allowed by calling it read-only when its name says otherwise. A tool the
+policy already decides, and a safety* tool, are left as they are. Without
+--apply it writes nothing. With --apply it prints the same table, asks
+before it writes (--yes to skip the question; needed without a terminal)
+and adds the rules as one change, named suggested-SERVER-TOOL. In observe
+mode a REQUIRE_APPROVAL rule holds nothing: the receipt says enforce would
+ask.
+
+Exit code: 0 on success, 1 if `check` finds an invalid policy or engine,
+`coverage` finds a tool allowed only by an allow-all rule, or `suggest
+--apply` was not confirmed, 2 on a usage error, a rejected change, or a
+server that cannot be started or does not answer.";
 
 fn help_for(command: &str) -> Option<&'static str> {
     Some(match command {
@@ -1594,6 +1614,52 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
                 0
             });
         }
+        "suggest" => {
+            let parsed = parse(rest, &["--dir", "--server"], &["--apply", "--yes"], true)?;
+            let Some((command, command_args)) = parsed.rest.split_first() else {
+                return Err("policy suggest needs `-- <command> [args...]`".into());
+            };
+            let server = parsed
+                .value("--server")
+                .map_or_else(|| default_server_name(command), str::to_owned);
+            if !valid_server_name(&server) {
+                return Err(format!(
+                    "invalid server name {server:?} (1-128 printable characters, not starting with '-')"
+                ));
+            }
+            let home = parsed.home()?;
+            let tools = crate::coverage::list_tool_infos(command, command_args)?;
+            let apply = parsed.flag("--apply");
+            // Held from the read to the write, so the rules are computed
+            // from the policy they are added to.
+            let _lock = apply.then(|| PolicyLock::acquire(&home)).transpose()?;
+            let (original, current) = read_policy(&home)?;
+            let suggestions = crate::suggest::suggest(&current, &server, &tools)?;
+            print!("{}", crate::suggest::render(&server, &suggestions));
+            let rules = crate::suggest::rules(&suggestions);
+            if !apply {
+                if !rules.is_empty() {
+                    println!(
+                        "to add these {} rule(s): the same command with --apply",
+                        rules.len()
+                    );
+                }
+                // Read only: no restart reminder.
+                return Ok(0);
+            }
+            if rules.is_empty() {
+                println!("nothing to add");
+                return Ok(0);
+            }
+            if !confirm(&home.policy(), parsed.flag("--yes")) {
+                return Ok(1);
+            }
+            let count = rules.len();
+            let updated = policy::add_rules(&current, rules)?;
+            save_policy(&home, &original, &updated)?;
+            println!("added {count} suggested rule(s)");
+            0
+        }
         "remove" => {
             let parsed = parse(rest, &["--dir", "--id"], &[], false)?;
             let id = parsed.value("--id").ok_or("policy remove needs --id")?;
@@ -1608,7 +1674,7 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
         effect_name => {
             let Some(effect) = policy::parse_effect(effect_name) else {
                 return Err(format!(
-                    "unknown policy subcommand {effect_name:?} (list, check, coverage, deny, require-approval, allow, remove)"
+                    "unknown policy subcommand {effect_name:?} (list, check, coverage, suggest, deny, require-approval, allow, remove)"
                 ));
             };
             let parsed = parse_multi(
