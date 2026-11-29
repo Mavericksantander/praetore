@@ -1067,3 +1067,86 @@ test("a DENY whose effect the receipt does not say is shown as the decision, not
   assert.equal(count(p.text("hud-list"), "Denegada"), 2, p.text("hud-list"));
   assert.equal(count(p.text("hud-list"), "Bloqueada"), 0, p.text("hud-list"));
 });
+
+// The live verify result, in the three places that show it.
+function liveVerify(p) {
+  const chip = p.byId.get("verify-chip");
+  return { level: chip.getAttribute("data-assurance"), chipClass: chip.className, chip: chip.textContent,
+    home: p.text("view-home"), integrity: p.text("info-integrity") };
+}
+
+const LIVE_WORDS = {
+  es: { chipU: "verify UNANCHORED", homeU: (n) => `UNANCHORED · ${n} recibos verificados, faltan heads: no es OK`,
+    intU: "Las comprobaciones pasaron, pero faltan heads: no es OK.", homeOk: (n) => `OK · ${n} recibos verificados`, intOk: "El journal está íntegro." },
+  en: { chipU: "verify UNANCHORED", homeU: (n) => `UNANCHORED · ${n} receipts verified, heads missing: not OK`,
+    intU: "The checks passed, but heads are missing: not OK.", homeOk: (n) => `OK · ${n} receipts verified`, intOk: "The journal is intact." },
+  pt: { chipU: "verify UNANCHORED", homeU: (n) => `UNANCHORED · ${n} recibos verificados, faltam heads: não é OK`,
+    intU: "As verificações passaram, mas faltam heads: não é OK.", homeOk: (n) => `OK · ${n} recibos verificados`, intOk: "O journal está íntegro." },
+};
+
+async function liveIn(lang, state) {
+  const p = page({ hash: "#/info/integrity" });
+  p.run(`localStorage.setItem("praetore-mcp-dashboard-lang", ${JSON.stringify(lang)})`);
+  await p.start(state);
+  assert.equal(p.run("document.documentElement.lang"), lang);
+  return liveVerify(p);
+}
+
+test("with no head given the chip, the home and the integrity card say UNANCHORED, never OK", async () => {
+  const state = fixture("healthy");
+  // What the server sends for a journal that passes with no head: the
+  // result `verify` prints as UNANCHORED, exit 3.
+  assert.deepEqual([state.verify.status, state.verify.assurance, state.verify.failed], ["ok", "unanchored", 0]);
+  const n = state.verify.verified;
+  for (const [lang, w] of Object.entries(LIVE_WORDS)) {
+    const got = await liveIn(lang, state);
+    assert.deepEqual([got.level, got.chipClass, got.chip], ["UNANCHORED", "chip warn", w.chipU], lang);
+    assert.ok(got.home.includes(w.homeU(n)), `${lang}: ${got.home}`);
+    assert.ok(!got.home.includes(w.homeOk(n)), `${lang}: ${got.home}`);
+    assert.ok(got.integrity.includes(w.intU), `${lang}: ${got.integrity}`);
+    assert.ok(!got.integrity.includes(w.intOk), `${lang}: ${got.integrity}`);
+  }
+});
+
+test("the live verify result is OK only for the anchored level", async () => {
+  const base = fixture("healthy");
+  const n = base.verify.verified;
+  const cases = [
+    [{ assurance: "anchored" }, "OK"],
+    [{ assurance: "unanchored" }, "UNANCHORED"],
+    // Without the level, or with one the page does not know: never OK.
+    [{ assurance: undefined }, "UNANCHORED"],
+    [{ assurance: null }, "UNANCHORED"],
+    [{ assurance: "failed" }, "FAIL"],
+    [{ assurance: "ok" }, "FAIL"],
+    [{ assurance: "OK" }, "FAIL"],
+    [{ assurance: "toString" }, "FAIL"],
+    [{ assurance: true }, "FAIL"],
+  ];
+  for (const [lang, w] of Object.entries(LIVE_WORDS)) {
+    for (const [verify, want] of cases) {
+      const state = structuredClone(base);
+      state.verify = { ...state.verify, ...verify };
+      if (verify.assurance === undefined) delete state.verify.assurance;
+      const got = await liveIn(lang, state);
+      const label = `${lang} ${JSON.stringify(verify)}`;
+      assert.equal(got.level, want, label);
+      assert.equal(got.chipClass === "chip ok", want === "OK", label);
+      assert.equal(got.home.includes(w.homeOk(n)), want === "OK", `${label}: ${got.home}`);
+      assert.equal(got.integrity.includes(w.intOk), want === "OK", `${label}: ${got.integrity}`);
+    }
+  }
+});
+
+test("a journal verify fails is FAIL in the chip, the home and the integrity card", async () => {
+  const state = fixture("cut");
+  assert.equal(state.verify.status, "fail");
+  const got = await liveIn("es", state);
+  assert.deepEqual([got.level, got.chipClass], ["FAIL", "chip bad"]);
+  assert.ok(got.home.includes(state.verify.failures[0]), got.home);
+  assert.ok(got.integrity.includes("Se encontraron fallas"), got.integrity);
+  const unreadable = fixture("unreadable");
+  const other = await liveIn("es", unreadable);
+  assert.notEqual(other.level, "OK");
+  assert.notEqual(other.chipClass, "chip ok");
+});

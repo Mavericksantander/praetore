@@ -40,6 +40,7 @@ const I18N = {
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendientes", h_pending_sub: "aviso sin firma",
     h_deny_sub: (n) => `+ ${n} denegadas en observe, no bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "verify no pudo correr",
+    h_verify_unanchored: (n) => `UNANCHORED · ${n} recibos verificados, faltan heads: no es OK`,
     h_mode_mixed: (e, o) => `enforce y observe (${e} enforce, ${o} observe)`,
     h_empty: "Todavía no hay recibos. Aparecen cuando un cliente MCP llama a una herramienta a través de praetore-mcp wrap.",
     h_to_live: "Ver en vivo →", h_to_chain: "Ver la cadena →",
@@ -150,7 +151,7 @@ const I18N = {
     why_same: "La política actual es la misma con que se decidió. La regla dice:",
     why_changed: "La política cambió después de esta decisión: la regla de hoy puede ser otra.",
     unbound_short: (id) => `${id} (sin aplicar)`,
-    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falla(s)`, verify_chip_err: "verify no corrió",
+    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falla(s)`, verify_chip_err: "verify no corrió", verify_chip_unanchored: "verify UNANCHORED",
     empty_filter_t: "Sin resultados", empty_filter_d: "Prueba con otro filtro.",
     tab_summary: "Resumen", tab_signatures: "Verificación", tab_paths: "Rutas", tab_json: "Datos técnicos",
     f_decision: "Decisión", f_rule: "Regla", f_mode: "Modo", f_server: "Servidor", f_tool: "Herramienta",
@@ -175,6 +176,7 @@ const I18N = {
     allow_all_tag: "Permite todo",
     pol_note: "Los procesos wrap leen la política al arrancar: reinicia tu cliente MCP después de cambiarla.",
     int_ok: "El journal está íntegro.", int_fail: "Se encontraron fallas",
+    int_unanchored: "Las comprobaciones pasaron, pero faltan heads: no es OK.",
     verified_n: (ok, total, failed) => `${ok} de ${total} recibos verificados, ${failed} fallas`,
     head: "Journal head",
     head_text: (n, seq, u) => `${n} entradas encadenadas, próximo seq ${seq}, ${u} sin encadenar anteriores`,
@@ -213,6 +215,7 @@ const I18N = {
     h_allow: "Allowed", h_deny: "Blocked", h_pending: "Pending", h_pending_sub: "notice not signed",
     h_deny_sub: (n) => `+ ${n} denied in observe, not blocked`,
     h_verify_ok: (n) => `OK · ${n} receipts verified`, h_verify_err: "verify could not run",
+    h_verify_unanchored: (n) => `UNANCHORED · ${n} receipts verified, heads missing: not OK`,
     h_mode_mixed: (e, o) => `enforce and observe (${e} enforce, ${o} observe)`,
     h_empty: "No receipts yet. They appear when an MCP client calls a tool through praetore-mcp wrap.",
     h_to_live: "See it live →", h_to_chain: "See the chain →",
@@ -323,7 +326,7 @@ const I18N = {
     why_same: "The current policy is the one it was decided under. The rule says:",
     why_changed: "The policy changed after this decision: today's rule may differ.",
     unbound_short: (id) => `${id} (not applied)`,
-    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} failure(s)`, verify_chip_err: "verify did not run",
+    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} failure(s)`, verify_chip_err: "verify did not run", verify_chip_unanchored: "verify UNANCHORED",
     empty_filter_t: "No results", empty_filter_d: "Try another filter.",
     tab_summary: "Summary", tab_signatures: "Verification", tab_paths: "Paths", tab_json: "Technical data",
     f_decision: "Decision", f_rule: "Rule", f_mode: "Mode", f_server: "Server", f_tool: "Tool",
@@ -348,6 +351,7 @@ const I18N = {
     allow_all_tag: "Allows everything",
     pol_note: "wrap processes read the policy when they start: restart your MCP client after changing it.",
     int_ok: "The journal is intact.", int_fail: "Failures found",
+    int_unanchored: "The checks passed, but heads are missing: not OK.",
     verified_n: (ok, total, failed) => `${ok} of ${total} receipts verified, ${failed} failures`,
     head: "Journal head",
     head_text: (n, seq, u) => `${n} chained entries, next seq ${seq}, ${u} unchained earlier entries`,
@@ -386,6 +390,7 @@ const I18N = {
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendentes", h_pending_sub: "aviso sem assinatura",
     h_deny_sub: (n) => `+ ${n} negadas em observe, não bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "o verify não pôde rodar",
+    h_verify_unanchored: (n) => `UNANCHORED · ${n} recibos verificados, faltam heads: não é OK`,
     h_mode_mixed: (e, o) => `enforce e observe (${e} enforce, ${o} observe)`,
     h_empty: "Ainda não há recibos. Eles aparecem quando um cliente MCP chama uma ferramenta através de praetore-mcp wrap.",
     h_to_live: "Ver ao vivo →", h_to_chain: "Ver a cadeia →",
@@ -496,7 +501,7 @@ const I18N = {
     why_same: "A política atual é a mesma com que se decidiu. A regra diz:",
     why_changed: "A política mudou depois desta decisão: a regra de hoje pode ser outra.",
     unbound_short: (id) => `${id} (não aplicada)`,
-    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falha(s)`, verify_chip_err: "verify não rodou",
+    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falha(s)`, verify_chip_err: "verify não rodou", verify_chip_unanchored: "verify UNANCHORED",
     empty_filter_t: "Sem resultados", empty_filter_d: "Tente outro filtro.",
     tab_summary: "Resumo", tab_signatures: "Verificação", tab_paths: "Caminhos", tab_json: "Dados técnicos",
     f_decision: "Decisão", f_rule: "Regra", f_mode: "Modo", f_server: "Servidor", f_tool: "Ferramenta",
@@ -521,6 +526,7 @@ const I18N = {
     allow_all_tag: "Permite tudo",
     pol_note: "Os processos wrap leem a política ao iniciar: reinicie seu cliente MCP depois de alterá-la.",
     int_ok: "O journal está íntegro.", int_fail: "Foram encontradas falhas",
+    int_unanchored: "As verificações passaram, mas faltam heads: não é OK.",
     verified_n: (ok, total, failed) => `${ok} de ${total} recibos verificados, ${failed} falhas`,
     head: "Journal head",
     head_text: (n, seq, u) => `${n} entradas encadeadas, próximo seq ${seq}, ${u} não encadeadas anteriores`,
@@ -872,9 +878,12 @@ function renderShell() {
   chip.textContent = t("mode_readonly");
   const v = state.verify;
   const verifyChip = document.getElementById("verify-chip");
-  verifyChip.className = v.status === "ok" ? "chip ok" : "chip bad";
-  verifyChip.textContent = v.status === "ok" ? t("verify_chip_ok", `${v.verified}/${v.total}`)
-    : v.status === "fail" ? t("verify_chip_fail", v.failed) : t("verify_chip_err");
+  const level = verifyLevel(v);
+  verifyChip.className = level === "OK" ? "chip ok" : level === "UNANCHORED" ? "chip warn" : "chip bad";
+  verifyChip.textContent = level === "OK" ? t("verify_chip_ok", `${v.verified}/${v.total}`)
+    : level === "UNANCHORED" ? t("verify_chip_unanchored")
+      : level === "FAIL" ? t("verify_chip_fail", v.failed) : t("verify_chip_err");
+  verifyChip.setAttribute("data-assurance", level);
   verifyChip.setAttribute("href", "#/info/integrity");
 }
 
@@ -1023,6 +1032,24 @@ function stat(label, color, value, sub) {
     el("dd", {}, value, sub ? el("small", {}, sub) : null));
 }
 
+// The level of the live verify result (`state.verify`), in the words of
+// `verify`'s summary line. `verify.assurance` is served by dashboard.rs
+// `live_assurance` (a Rust test holds this table to it). `status: "ok"`
+// alone is not a pass: without the level it is UNANCHORED, and a level this
+// page does not know is FAIL.
+const VERIFY_LEVEL = {
+  anchored: "OK",
+  unanchored: "UNANCHORED",
+  failed: "FAIL",
+};
+
+function verifyLevel(v) {
+  if (v.status === "error") return "ERROR";
+  if (v.status !== "ok") return "FAIL";
+  if (v.assurance === undefined || v.assurance === null) return "UNANCHORED";
+  return typeof v.assurance === "string" && Object.hasOwn(VERIFY_LEVEL, v.assurance) ? VERIFY_LEVEL[v.assurance] : "FAIL";
+}
+
 // ---------- home ----------
 
 function modeText() {
@@ -1048,8 +1075,10 @@ function renderHome() {
   const latest = state.recent.find((r) => !r.parse_error);
   const servers = [...new Set(state.recent.map((r) => r.server).filter((x) => typeof x === "string"))];
   let verifyLine;
-  if (v.status === "ok") verifyLine = el("span", { class: "ok-text" }, t("h_verify_ok", v.verified));
-  else if (v.status === "fail") verifyLine = el("span", { class: "bad-text mono" }, v.failures[0] || t("verify_chip_fail", v.failed));
+  const level = verifyLevel(v);
+  if (level === "OK") verifyLine = el("span", { class: "ok-text" }, t("h_verify_ok", v.verified));
+  else if (level === "UNANCHORED") verifyLine = el("span", { class: "warn-text" }, t("h_verify_unanchored", v.verified));
+  else if (level === "FAIL") verifyLine = el("span", { class: "bad-text mono" }, v.failures[0] || t("verify_chip_fail", v.failed));
   else verifyLine = el("span", { class: "bad-text" }, `${t("h_verify_err")}: `, el("span", { class: "mono" }, String(v.error)));
   const ident = el("dl", { class: "home-ident" },
     el("div", {}, el("dt", {}, t("h_agent")), el("dd", { class: "mono" }, latest ? latest.signatures.agent.agent_id : "-")),
@@ -2163,8 +2192,10 @@ function renderIntegrity() {
     root.append(el("p", { class: "alert bad" }, `${t("verify_error")}: ${v.error}`));
     return;
   }
-  root.append(heroCard(v.status === "ok" ? "ok" : "bad", v.status === "ok" ? "✓" : "!",
-    v.status === "ok" ? t("int_ok") : t("int_fail"), t("verified_n", v.verified, v.total, v.failed), null));
+  const level = verifyLevel(v);
+  root.append(heroCard(level === "OK" ? "ok" : level === "UNANCHORED" ? "warn" : "bad", level === "OK" ? "✓" : "!",
+    level === "OK" ? t("int_ok") : level === "UNANCHORED" ? t("int_unanchored") : t("int_fail"),
+    t("verified_n", v.verified, v.total, v.failed), null));
   if (v.failures.length > 0) {
     const ul = el("ul", { class: "mono" });
     for (const f of v.failures) ul.append(el("li", {}, f));

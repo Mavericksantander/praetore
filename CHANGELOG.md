@@ -17,6 +17,16 @@
   the decision filter now say "Denied", not "Blocked": they count
   decisions in both modes.
 
+- **praetore-mcp dashboard: the live verify result is OK only when
+  `verify` would print OK.** With no head given, `verify` prints
+  UNANCHORED and exits 3, and `/api/state` already said so in
+  `verify.assurance`, but the chip, the home and the Verification card
+  read only `status` and showed "verify OK" and "The journal is intact".
+  They now read the level: UNANCHORED is drawn as a warning that says the
+  heads are missing, and only the anchored level is OK. A dashboard
+  started without `--expected-head` and `--expected-approval-head`
+  therefore shows UNANCHORED, as `verify` does.
+
 ## 0.3.7 - 2026-11-26
 
 ### Added
