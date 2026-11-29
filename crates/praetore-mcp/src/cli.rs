@@ -31,6 +31,7 @@ Usage:
   praetore-mcp receipts  [--dir DIR] [--tail N]
   praetore-mcp verify    [--dir DIR] [--expected-head HEX] [--expected-approval-head HEX]
   praetore-mcp dashboard [--dir DIR] [--port N] [--expected-head HEX] [--expected-approval-head HEX]
+  praetore-mcp service   install|uninstall|status [--dir DIR] [--port N] [--dry-run] [--yes]
   praetore-mcp report    [--dir DIR] [--session ID | --last]
   praetore-mcp approvals [--dir DIR]
   praetore-mcp approve   <id> [--dir DIR]
@@ -337,6 +338,46 @@ Any local process of any user can open the page and read what it shows
 Exit code: 2 on a usage error or if the port cannot be opened; otherwise it
 runs until stopped.";
 
+const SERVICE_HELP: &str =
+    "Usage: praetore-mcp service install   [--dir DIR] [--port N] [--dry-run] [--yes]
+       praetore-mcp service uninstall [--dry-run] [--yes]
+       praetore-mcp service status    [--dir DIR] [--port N]
+
+macOS only. Keeps the dashboard running for your user without a terminal:
+`install` writes a launchd agent (~/Library/LaunchAgents/praetore-mcp.dashboard.plist)
+that runs this binary's `dashboard --dir DIR --port N`, and starts it. It
+starts again at each login, and after a crash. The page is then always at
+http://127.0.0.1:N/. The agent can run nothing but the read-only dashboard.
+
+While it is installed, any local process of any user can open the page and
+read what it shows (tool names and arguments included), at any time and not
+only while you look at it. `uninstall` stops it and removes the file.
+
+No head is given to the dashboard it runs, so the page shows verify's
+UNANCHORED level; run `dashboard` in a terminal with the two heads to
+compare with them.
+
+  --dir DIR   home directory (default $PRAETORE_MCP_HOME, then ~/.praetore/mcp)
+  --port N    TCP port on 127.0.0.1 (default 8787; not 0)
+  --dry-run   print what would be done and do nothing
+  --yes       do not ask before writing or removing the file
+
+`install` and `uninstall` ask before they change anything when stdin is a
+terminal; without a terminal they need --yes. Installing again with the
+same DIR and N changes nothing. With another DIR, N or binary, the running
+agent is stopped and replaced.
+
+`install` reports success only after the page answers. If the port is
+already in use, if launchd refuses, or if the page does not answer within
+about ten seconds, it stops the agent, removes the file and says why.
+macOS can hold a program kept in Desktop, Documents or Downloads: keep the
+binary elsewhere (the install guide uses ~/.local/bin).
+
+Exit code: 0 on success, and for `status` when the agent is installed for
+this DIR and N, loaded, and the page answers; 1 when `status` finds
+anything else, or the change was not confirmed; 2 on a usage error, on
+another system, or if the agent could not be started.";
+
 const REPORT_HELP: &str = "Usage: praetore-mcp report [--dir DIR] [--session ID | --last]
 
 Writes a new report of one `wrap` session from the journal as it is now:
@@ -430,6 +471,7 @@ fn help_for(command: &str) -> Option<&'static str> {
         "receipts" => RECEIPTS_HELP,
         "verify" => VERIFY_HELP,
         "dashboard" => DASHBOARD_HELP,
+        "service" => SERVICE_HELP,
         "report" => REPORT_HELP,
         "approvals" => APPROVALS_HELP,
         "approve" => APPROVE_HELP,
@@ -543,6 +585,7 @@ pub fn run(args: &[String]) -> i32 {
         "receipts" => cmd_receipts(rest),
         "verify" => cmd_verify(rest),
         "dashboard" => cmd_dashboard(rest),
+        "service" => cmd_service(rest),
         "report" => cmd_report(rest),
         "approvals" => cmd_approvals(rest),
         "approve" => cmd_decide(rest, crate::approvals::HumanOutcome::Approve),
@@ -1209,18 +1252,12 @@ fn cmd_dashboard(args: &[String]) -> Result<i32, String> {
             .parse::<u16>()
             .map_err(|_| format!("--port must be a number from 0 to 65535, got {value:?}"))?,
     };
-    let expected_head = parsed.value("--expected-head");
-    if let Some(head) = expected_head
-        && praetore_core::journal_chain::ChainLink::from_hex(head).is_none()
-    {
-        return Err("--expected-head must be 64 lowercase hex characters".into());
-    }
-    let expected_approval_head = parsed.value("--expected-approval-head");
-    if let Some(head) = expected_approval_head
-        && !(head.len() == 64 && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    {
-        return Err("--expected-approval-head must be 64 lowercase hex characters".into());
-    }
+    // The heads `verify` accepts, `none` included, and its usage error.
+    let expected = receipts::ExpectedHeads {
+        receipts: parsed.value("--expected-head"),
+        approvals: parsed.value("--expected-approval-head"),
+    };
+    expected.check()?;
     let home = parsed.home()?;
     let listener = crate::dashboard::bind(port)?;
     let address = listener
@@ -1229,11 +1266,154 @@ fn cmd_dashboard(args: &[String]) -> Result<i32, String> {
     println!("praetore-mcp dashboard (read-only): http://{address}/");
     println!("home: {}", home.root.shown());
     println!("listening on 127.0.0.1 only; stop with Ctrl-C");
-    let expected = receipts::ExpectedHeads {
-        receipts: expected_head,
-        approvals: expected_approval_head,
-    };
     crate::dashboard::serve(&listener, &home, expected, None)?;
+    Ok(0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cmd_service(_args: &[String]) -> Result<i32, String> {
+    Err(
+        "service is available on macOS only in this version; run the dashboard in a terminal"
+            .into(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn cmd_service(args: &[String]) -> Result<i32, String> {
+    use crate::service::{
+        self, Applied, Launchd, LoopbackPage, OnDisk, Page, ServiceSpec, SystemLaunchd,
+    };
+    let (action, rest) = match args.split_first() {
+        Some((action, rest)) if ["install", "uninstall", "status"].contains(&action.as_str()) => {
+            (action.as_str(), rest)
+        }
+        _ => return Err("service needs one of: install, uninstall, status".into()),
+    };
+    let parsed = parse(rest, &["--dir", "--port"], &["--dry-run", "--yes"], false)?;
+    let user_home = store::user_home().ok_or("cannot determine the home directory of this user")?;
+    let agents = user_home.join("Library").join("LaunchAgents");
+    let file = service::plist_file(&agents);
+    let launchd = SystemLaunchd::for_this_user();
+    let dry_run = parsed.flag("--dry-run");
+
+    if action == "uninstall" {
+        let loaded = launchd.loaded()?;
+        if !loaded && !file.exists() {
+            println!("the dashboard service is not installed");
+            return Ok(0);
+        }
+        println!(
+            "would stop the dashboard service ({}) and remove {}",
+            if loaded { "loaded" } else { "not loaded" },
+            file.shown()
+        );
+        if dry_run {
+            println!("dry run: nothing changed");
+            return Ok(0);
+        }
+        if !confirm(&file, parsed.flag("--yes")) {
+            return Ok(1);
+        }
+        service::uninstall(&agents, &launchd)?;
+        println!("stopped and removed {}", file.shown());
+        return Ok(0);
+    }
+
+    let home = parsed.home()?;
+    if !home.is_initialized() {
+        return Err(format!(
+            "{} is not initialized; run `{}`",
+            home.root.shown(),
+            crate::commands::command("init", &home.root)
+        ));
+    }
+    let port = match parsed.value("--port") {
+        None => crate::dashboard::DEFAULT_PORT,
+        Some(value) => value
+            .parse::<u16>()
+            .map_err(|_| format!("--port must be a number from 1 to 65535, got {value:?}"))?,
+    };
+    let root = home
+        .root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", home.root.shown()))?;
+    let spec = ServiceSpec::new(
+        Path::new(&install::running_exe()?),
+        &root,
+        port,
+        &user_home
+            .join("Library")
+            .join("Logs")
+            .join("praetore-mcp-dashboard.log"),
+    )?;
+
+    if action == "status" {
+        let on_disk = service::on_disk(&agents, &spec)?;
+        let loaded = launchd.loaded()?;
+        println!(
+            "{}: {}",
+            file.shown(),
+            match on_disk {
+                OnDisk::Absent => "not installed",
+                OnDisk::Current => "installed for this home, port and binary",
+                OnDisk::Different => "installed for another home, port or binary",
+            }
+        );
+        println!("launchd: {}", if loaded { "loaded" } else { "not loaded" });
+        let answers = LoopbackPage.answers(port);
+        println!(
+            "{}: {}",
+            spec.url(),
+            if answers {
+                "answers"
+            } else {
+                "does not answer"
+            }
+        );
+        return Ok(if on_disk == OnDisk::Current && loaded && answers {
+            0
+        } else {
+            1
+        });
+    }
+
+    let planned = service::plan(&agents, &spec, &launchd, &LoopbackPage)?;
+    if planned == Applied::Unchanged {
+        println!(
+            "the dashboard service is already installed and loaded: {}",
+            spec.url()
+        );
+        return Ok(0);
+    }
+    println!(
+        "{} {}",
+        match planned {
+            Applied::Installed => "would write",
+            Applied::Replaced => "would stop the running service and replace",
+            Applied::Started | Applied::Unchanged => "would start the service from",
+        },
+        file.shown()
+    );
+    println!("  runs: {}", spec.program_arguments().join(" "));
+    println!("  log:  {}", spec.log());
+    println!("  at every login, and after a crash, until `service uninstall`");
+    println!(
+        "  while installed, any local process can read the page at {}",
+        spec.url()
+    );
+    if dry_run {
+        println!("dry run: nothing changed");
+        return Ok(0);
+    }
+    if !confirm(&file, parsed.flag("--yes")) {
+        return Ok(1);
+    }
+    service::install(&agents, &spec, &launchd, &LoopbackPage)?;
+    println!("the dashboard service is running: {}", spec.url());
+    println!(
+        "to remove it: {} service uninstall",
+        crate::commands::program()
+    );
     Ok(0)
 }
 

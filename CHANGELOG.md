@@ -4,6 +4,19 @@
 
 ### Added
 
+- **praetore-mcp: `service install` keeps the dashboard running without a
+  terminal (macOS).** `service install` writes a per-user launchd agent
+  (`~/Library/LaunchAgents/praetore-mcp.dashboard.plist`) that runs this
+  binary's `dashboard --dir DIR --port N`, at each login and again after a
+  crash. `service status` says whether the file is the one for this home,
+  port and binary, whether launchd has it loaded and whether the page
+  answers. `service uninstall` stops it and removes the file. `install`
+  reports success only after the page answers; when the port is already
+  in use, launchd refuses, or the page does not answer, it stops the agent
+  and removes the file. The agent can run only the read-only dashboard.
+  While it is installed, any local process can read the page at any time.
+  Linux and Windows refuse the command.
+
 - **praetore-mcp: `policy suggest` proposes a first rule for each tool of a
   server.** It starts the MCP server as `policy coverage` does (initialize
   and tools/list, no tools/call) and prints, per tool, ALLOW when the tool
@@ -16,6 +29,39 @@
   decides and a `safety*` tool are left as they are. Without `--apply`
   nothing is written; with it the rules are added as one change, after a
   confirmation, named `suggested-SERVER-TOOL`.
+
+### Fixed
+
+- **praetore-mcp dashboard: a DENY that observe forwarded is no longer
+  shown as blocked.** The home counted every DENY receipt under "Blocked"
+  and the live view labeled each one BLOCKED, also in observe mode, where
+  the wrapped server ran the call. `/api/state` now says what the proxy
+  did with each DENY (`deny_effect`: `blocked` or `not_applied`) and the
+  summary carries `blocked` and `deny_not_applied` next to `deny`. The
+  home counts only `blocked` and adds a line for the DENYs observe did not
+  apply; the live view writes "DENIED · NOT BLOCKED" for those. A DENY of
+  a call the policy does not classify is still shown as blocked in observe,
+  because observe refuses it. The decision counters of the Chain view and
+  the decision filter now say "Denied", not "Blocked": they count
+  decisions in both modes.
+
+- **praetore-mcp dashboard: the live verify result is OK only when
+  `verify` would print OK.** With no head given, `verify` prints
+  UNANCHORED and exits 3, and `/api/state` already said so in
+  `verify.assurance`, but the chip, the home and the Verification card
+  read only `status` and showed "verify OK" and "The journal is intact".
+  They now read the level: UNANCHORED is drawn as a warning that says the
+  heads are missing, and only the anchored level is OK. A dashboard
+  started without `--expected-head` and `--expected-approval-head`
+  therefore shows UNANCHORED, as `verify` does.
+
+- **praetore-mcp: `dashboard` accepts the head values `verify` accepts.**
+  `dashboard --expected-head none` and `--expected-approval-head none`
+  were refused with "must be 64 lowercase hex characters", while `verify`
+  takes `none` for a journal that must not exist yet. A home with no
+  approval journal could therefore never be anchored in the dashboard.
+  `dashboard` had its own copy of the check; it now runs the one `verify`
+  and `report` run, and prints the same usage error.
 
 ## 0.3.7 - 2026-11-26
 

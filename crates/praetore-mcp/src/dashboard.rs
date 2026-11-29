@@ -16,7 +16,7 @@
 //! dashboard reads them only: it does not write, regenerate or sign one.
 
 use crate::{
-    gate::PATH_CHECK_CONTEXT_KEY,
+    gate::{DenyEffect, PATH_CHECK_CONTEXT_KEY},
     journal,
     receipts::{self, Assurance, Check, ExpectedHeads, LineVerdict, VerifyReport},
     report,
@@ -459,6 +459,8 @@ fn stamps(home: &Home) -> Option<Vec<FileStamp>> {
 /// One journal line, indexed for the filters.
 struct Row {
     decision: Option<&'static str>,
+    /// For a DENY: whether the call was blocked or forwarded.
+    deny_effect: Option<DenyEffect>,
     tool: Option<String>,
     decided_at: Option<OffsetDateTime>,
     enforce: bool,
@@ -511,6 +513,7 @@ impl Snapshot {
                     by_evidence.insert(evidence.evidence_id.to_string(), index);
                     Row {
                         decision: Some(receipts::decision_label(evidence.decision.outcome)),
+                        deny_effect: receipts::deny_effect(evidence),
                         tool: tool_of(evidence).as_str().map(str::to_owned),
                         decided_at: evidence
                             .decided_at
@@ -521,6 +524,7 @@ impl Snapshot {
                 }
                 Err(_) => Row {
                     decision: None,
+                    deny_effect: None,
                     tool: None,
                     decided_at: None,
                     enforce: false,
@@ -543,10 +547,19 @@ impl Snapshot {
                 .filter(|r| r.decision == Some(label))
                 .count()
         };
+        let denied = |effect: DenyEffect| {
+            self.rows
+                .iter()
+                .filter(|r| r.deny_effect == Some(effect))
+                .count()
+        };
         json!({
             "total": self.rows.len(),
             "allow": count("ALLOW"),
+            // Decisions. A DENY is a blocked call only in `blocked`.
             "deny": count("DENY"),
+            "blocked": denied(DenyEffect::Blocked),
+            "deny_not_applied": denied(DenyEffect::NotApplied),
             "require_approval": count("REQUIRE_APPROVAL"),
             "unreadable": self.rows.iter().filter(|r| r.decision.is_none()).count(),
             "enforce_receipts": self.enforce_receipts(),
@@ -1203,17 +1216,24 @@ fn pending_view(home: &Home, snapshot: &Snapshot, status: &BTreeMap<String, Stri
     }
 }
 
+/// The word `/api/state` serves in `verify.assurance` for each level. The
+/// page reads the live result from it (app.js `VERIFY_LEVEL`): `status: ok`
+/// alone is not a pass.
+fn live_assurance(level: &Assurance) -> &'static str {
+    match level {
+        Assurance::Anchored => "anchored",
+        Assurance::Unanchored { .. } => "unanchored",
+        Assurance::Failed => "failed",
+    }
+}
+
 fn verify_view(report: &VerifyReport, home: &Home, expected: ExpectedHeads<'_>) -> Value {
     json!({
         "status": if report.failures.is_empty() { "ok" } else { "fail" },
         // What `status: ok` is worth: "anchored" only when both journals
         // were compared with a head given to `dashboard`; "unanchored" is
         // the result `verify` reports with exit 3.
-        "assurance": match report.assurance() {
-            crate::receipts::Assurance::Anchored => "anchored",
-            crate::receipts::Assurance::Unanchored { .. } => "unanchored",
-            crate::receipts::Assurance::Failed => "failed",
-        },
+        "assurance": live_assurance(&report.assurance()),
         "total": report.total,
         "verified": report.ok,
         "failed": report.failures.len(),
@@ -1311,6 +1331,8 @@ pub fn receipt_view(line: &LineVerdict, approval_status: &BTreeMap<String, Strin
         "tool": tool_of(evidence),
         "arguments": arguments,
         "decision": receipts::decision_label(outcome),
+        // For a DENY: "blocked" or "not_applied" (observe forwarded it).
+        "deny_effect": receipts::deny_effect(evidence).map(DenyEffect::label),
         "rule": if rules.is_empty() { Value::Null } else { Value::String(rules.join(",")) },
         // Signed with the receipt: which rule, the default deny or an
         // engine guard decided. Absent on receipts older than schema v4.
@@ -1394,7 +1416,8 @@ fn policy_view(home: &Home, enforce_receipts: usize) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_JS, header_assurance, header_summary};
+    use super::{APP_JS, header_assurance, header_summary, live_assurance};
+    use crate::gate::{DenyEffect, Mode};
     use crate::receipts::Assurance;
     use serde_json::json;
 
@@ -1414,6 +1437,63 @@ mod tests {
             }
         }
         levels
+    }
+
+    /// The page reads the live verify result only through its VERIFY_LEVEL
+    /// table, which has exactly the words `/api/state` serves, and only the
+    /// anchored level is OK there.
+    #[test]
+    fn the_page_knows_every_live_verify_level_and_only_anchored_is_ok() {
+        let table = APP_JS
+            .split("const VERIFY_LEVEL = {")
+            .nth(1)
+            .and_then(|rest| rest.split("};").next())
+            .expect("app.js has the VERIFY_LEVEL table");
+        let rows: Vec<(&str, &str)> = table
+            .lines()
+            .filter_map(|line| line.trim().trim_end_matches(',').split_once(": "))
+            .collect();
+        let served: Vec<&str> = every_level().iter().map(live_assurance).collect();
+        let keys: Vec<&str> = rows.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, served, "app.js VERIFY_LEVEL and live_assurance");
+        for (level, (_, shown)) in every_level().iter().zip(&rows) {
+            assert_eq!(*shown, format!("\"{}\"", level.label()), "{level:?}");
+        }
+    }
+
+    /// The page describes a DENY only through its DENY_EFFECT table, and
+    /// that table has exactly the effects of `DenyEffect`. Only `blocked`
+    /// is drawn as blocked.
+    #[test]
+    fn the_page_knows_every_deny_effect_and_calls_only_blocked_blocked() {
+        let mut labels = Vec::new();
+        for mode in [Mode::Observe, Mode::Enforce] {
+            for unclassified in [false, true] {
+                let effect = DenyEffect::of(mode, unclassified);
+                match effect {
+                    DenyEffect::Blocked | DenyEffect::NotApplied => {}
+                }
+                if !labels.contains(&effect.label()) {
+                    labels.push(effect.label());
+                }
+            }
+        }
+        labels.sort_unstable();
+        let table = APP_JS
+            .split("const DENY_EFFECT = {")
+            .nth(1)
+            .and_then(|rest| rest.split("};").next())
+            .expect("app.js has the DENY_EFFECT table");
+        let keys: Vec<&str> = table
+            .lines()
+            .filter_map(|line| line.trim().split_once(':').map(|(key, _)| key))
+            .collect();
+        assert_eq!(keys, labels, "app.js DENY_EFFECT and gate::DenyEffect");
+        for line in table.lines().filter(|line| !line.trim().is_empty()) {
+            let blocked = line.trim().starts_with("blocked:");
+            assert_eq!(line.contains("\"e_blocked\""), blocked, "{line}");
+            assert_eq!(line.contains("\"l_deny\""), blocked, "{line}");
+        }
     }
 
     #[test]
