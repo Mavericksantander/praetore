@@ -1034,7 +1034,7 @@ jobs:
           version="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then version="${GITHUB_SHA::12}"; fi
           scripts/release-checksums.sh "$version" mcp-assets target/release/praetore-verify release-assets
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v2.4.1
       # Exercises the signing tooling on every run with a throwaway key and no
@@ -1093,7 +1093,7 @@ jobs:
           path: release-assets
       - name: Re-check SHA256SUMS
         run: cd release-assets && sha256sum -c SHA256SUMS
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v2.4.1
       - name: Sign SHA256SUMS (Sigstore keyless)
@@ -1128,7 +1128,7 @@ jobs:
           path: release-assets
       - name: Re-check SHA256SUMS
         run: cd release-assets && sha256sum -c SHA256SUMS
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v2.4.1
       # The signature came through the artifact store: check it before publishing.
@@ -1174,7 +1174,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v2.4.1
       - name: Verify SHA256SUMS.sigstore.json of the published release
