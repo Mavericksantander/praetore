@@ -25,5 +25,6 @@ pub mod report_pdf;
 pub mod service;
 pub mod shown;
 pub mod store;
+pub mod suggest;
 pub mod unparsed;
 pub mod when;

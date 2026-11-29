@@ -18,6 +18,11 @@
 //!   tool names of `@modelcontextprotocol/server-filesystem@2.3.0`, in its
 //!   order; `FAKE_SERVER_PAGE_SIZE=N` splits that list into pages linked by
 //!   `nextCursor`.
+//! - `FAKE_SERVER_TOOLS=annotated` makes `tools/list` return seven tools
+//!   with MCP annotations, for `policy suggest`: a reading name, a
+//!   read-only hint, a read-only hint on a deleting name, a destructive
+//!   hint, a not-read-only hint, a hint that is not a boolean, and a
+//!   `safety*` name.
 //! - `FAKE_SERVER_EXIT_AT_START=1` exits without answering. On Unix it
 //!   closes stdout first and writes `exiting without answering` to stderr a
 //!   moment later, so a client sees the end of stdout before that line is
@@ -80,6 +85,17 @@ fn env_set(name: &str) -> Option<String> {
 }
 
 fn tools_list(params: &Value) -> Value {
+    if env_set("FAKE_SERVER_TOOLS").as_deref() == Some("annotated") {
+        return json!({"tools": [
+            {"name": "read_note", "inputSchema": {"type": "object"}},
+            {"name": "peek", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object"}},
+            {"name": "purge_cache", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object"}},
+            {"name": "frobnicate", "annotations": {"destructiveHint": true}, "inputSchema": {"type": "object"}},
+            {"name": "tidy", "annotations": {"readOnlyHint": false}, "inputSchema": {"type": "object"}},
+            {"name": "ponder", "annotations": {"readOnlyHint": "yes"}, "inputSchema": {"type": "object"}},
+            {"name": "safety_stop", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object"}}
+        ]});
+    }
     if env_set("FAKE_SERVER_TOOLS").as_deref() != Some("filesystem-2.3.0") {
         return json!({"tools": [
             {"name": "echo", "description": "Echo arguments", "inputSchema": {"type": "object"}},

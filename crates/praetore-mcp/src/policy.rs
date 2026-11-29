@@ -141,13 +141,16 @@ fn bump(policy: &mut Policy) -> Result<(), String> {
 
 /// Appends a rule; returns the new file contents.
 pub fn add_rule(policy: &Policy, rule: PolicyRule) -> Result<String, String> {
+    add_rules(policy, vec![rule])
+}
+
+/// Appends `rules` as one change (one version step); returns the new file
+/// contents. Refuses an id the policy has, or that `rules` has twice.
+pub fn add_rules(policy: &Policy, rules: Vec<PolicyRule>) -> Result<String, String> {
     if policy.semantics_version != 2 {
         return Err(
             "policy.json is not a v2 policy; praetore-mcp requires semantics_version 2".into(),
         );
-    }
-    if policy.rules.iter().any(|r| r.id == rule.id) {
-        return Err(format!("a rule with id {:?} already exists", rule.id));
     }
     let mut updated = policy.clone();
     // Generated rules always use the MCP action type, a mission action (G7).
@@ -155,7 +158,12 @@ pub fn add_rule(policy: &Policy, rule: PolicyRule) -> Result<String, String> {
         .action_classes
         .entry(ACTION_TYPE.to_owned())
         .or_insert(praetore_core::ActionClass::Mission);
-    updated.rules.push(rule);
+    for rule in rules {
+        if updated.rules.iter().any(|r| r.id == rule.id) {
+            return Err(format!("a rule with id {:?} already exists", rule.id));
+        }
+        updated.rules.push(rule);
+    }
     bump(&mut updated)?;
     render_validated(&updated)
 }
