@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **praetore-mcp: `service install` keeps the dashboard running without a
+  terminal (macOS).** `service install` writes a per-user launchd agent
+  (`~/Library/LaunchAgents/praetore-mcp.dashboard.plist`) that runs this
+  binary's `dashboard --dir DIR --port N`, at each login and again after a
+  crash. `service status` says whether the file is the one for this home,
+  port and binary, whether launchd has it loaded and whether the page
+  answers. `service uninstall` stops it and removes the file. `install`
+  reports success only after the page answers; when the port is already
+  in use, launchd refuses, or the page does not answer, it stops the agent
+  and removes the file. The agent can run only the read-only dashboard.
+  While it is installed, any local process can read the page at any time.
+  Linux and Windows refuse the command.
+
 ### Fixed
 
 - **praetore-mcp dashboard: a DENY that observe forwarded is no longer
