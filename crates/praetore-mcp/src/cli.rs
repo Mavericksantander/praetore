@@ -1189,18 +1189,12 @@ fn cmd_dashboard(args: &[String]) -> Result<i32, String> {
             .parse::<u16>()
             .map_err(|_| format!("--port must be a number from 0 to 65535, got {value:?}"))?,
     };
-    let expected_head = parsed.value("--expected-head");
-    if let Some(head) = expected_head
-        && praetore_core::journal_chain::ChainLink::from_hex(head).is_none()
-    {
-        return Err("--expected-head must be 64 lowercase hex characters".into());
-    }
-    let expected_approval_head = parsed.value("--expected-approval-head");
-    if let Some(head) = expected_approval_head
-        && !(head.len() == 64 && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    {
-        return Err("--expected-approval-head must be 64 lowercase hex characters".into());
-    }
+    // The heads `verify` accepts, `none` included, and its usage error.
+    let expected = receipts::ExpectedHeads {
+        receipts: parsed.value("--expected-head"),
+        approvals: parsed.value("--expected-approval-head"),
+    };
+    expected.check()?;
     let home = parsed.home()?;
     let listener = crate::dashboard::bind(port)?;
     let address = listener
@@ -1209,10 +1203,6 @@ fn cmd_dashboard(args: &[String]) -> Result<i32, String> {
     println!("praetore-mcp dashboard (read-only): http://{address}/");
     println!("home: {}", home.root.shown());
     println!("listening on 127.0.0.1 only; stop with Ctrl-C");
-    let expected = receipts::ExpectedHeads {
-        receipts: expected_head,
-        approvals: expected_approval_head,
-    };
     crate::dashboard::serve(&listener, &home, expected, None)?;
     Ok(0)
 }
