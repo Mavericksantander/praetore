@@ -25,6 +25,10 @@ const APPROVER_KEY: &str = "approver.local-dev.key";
 pub const ISSUER_NAME: &str = "praetore-mcp-local-issuer";
 pub const CAPABILITY: &str = "mcp:tools/call";
 pub const ACTION_TYPE: &str = "mcp.tools/call";
+/// The server's response to a forwarded `tools/call`. A policy that declares
+/// it (as Mission) has every such response evaluated and journaled; one
+/// that does not has responses relayed unread.
+pub const RESULT_ACTION_TYPE: &str = "mcp.tools/result";
 pub const AUDIENCE: &str = "praetore-mcp-local";
 pub const DEFAULT_POLICY_ID: &str = "praetore-mcp-default";
 /// Id of the ALLOW rule that `init` wrote up to 0.3.4. `init` no longer
@@ -304,6 +308,7 @@ pub fn default_policy() -> Policy {
     Policy::new_v2(DEFAULT_POLICY_ID, 1, crate::policy::detector_rules())
         // G7: every MCP `tools/call` is a mission action. A tool named
         // `safety:...` is a safety action only if the policy declares it Safety.
+        // Response inspection stays off until `policy inspect-results`.
         .with_mission_actions([ACTION_TYPE])
 }
 

@@ -128,9 +128,17 @@ impl UnparsedLine {
     }
 }
 
-/// How readers show the receipt of an unparseable line in the TOOL column:
-/// `UNPARSED <first 12 hex of line_sha256>`. `None` for any other receipt.
+/// How readers show a receipt that is not a `tools/call` in the TOOL column:
+/// `UNPARSED <first 12 hex of line_sha256>` for an unparseable line,
+/// `RESULT <tool>` for a server response. `None` for any other receipt.
 pub fn reader_label(action_type: &str, parameters: &Value) -> Option<String> {
+    if action_type == crate::store::RESULT_ACTION_TYPE {
+        let tool = parameters
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        return Some(format!("RESULT {tool}"));
+    }
     if action_type != UNPARSED_LINE_ACTION_TYPE {
         return None;
     }

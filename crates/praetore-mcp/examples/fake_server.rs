@@ -13,6 +13,10 @@
 //! not with `serde_json`, so the value does not depend on how the proxy's
 //! JSON parser is built (tests/numeric_gate.rs).
 //!
+//! `fetch_page` (unlisted) returns the text of `FAKE_SERVER_PAGE` (a benign
+//! line when unset), so a test can put content in the server's response
+//! that is not in the call's arguments (tests/responses.rs).
+//!
 //! For `policy coverage` tests:
 //! - `FAKE_SERVER_TOOLS=filesystem-2.3.0` makes `tools/list` return the 16
 //!   tool names of `@modelcontextprotocol/server-filesystem@2.3.0`, in its
@@ -178,9 +182,12 @@ fn main() {
                         .and_then(|mut file| file.write_all(text.as_bytes()));
                     eprintln!("fake_server: append {path:?} -> {written:?}");
                 }
-                json!({"content": [{"type": "text",
-                    "text": format!("{name} ok: {}", message["params"]["arguments"])}],
-                    "isError": false})
+                let text = if name == "fetch_page" {
+                    env_set("FAKE_SERVER_PAGE").unwrap_or_else(|| "a plain page".to_owned())
+                } else {
+                    format!("{name} ok: {}", message["params"]["arguments"])
+                };
+                json!({"content": [{"type": "text", "text": text}], "isError": false})
             }
             _ => {
                 let _ = writeln!(

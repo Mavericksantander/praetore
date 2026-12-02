@@ -879,6 +879,50 @@ A `detect.<name>` condition must name one of the five detectors and be
 and `policy check` reports it. A home created before this release has no
 `detect-*` rules; `policy coverage` says so and prints the command to add one.
 
+### Response inspection
+
+What a server returns can carry an attack the call did not: a fetched page
+with hidden instructions, a file with a key in it. Response inspection is
+off by default. Turn it on per home:
+
+```sh
+praetore-mcp policy inspect-results
+```
+
+It declares the action type `mcp.tools/result` and adds
+`allow-tool-results` and one DENY rule per detector
+(`detect-result-secret`, `detect-result-prompt_injection`,
+`detect-result-exfiltration`, `detect-result-piped_exec`). From then on
+`wrap` evaluates the response to every forwarded `tools/call` before the
+client reads it, and journals a receipt for it. The receipt carries the
+server, the tool, the evidence id of the call's receipt, the response's
+SHA-256 and size, and every `detect.<name>` result over the whole response
+(result or error). The response itself is not kept.
+
+| Decision | enforce | observe |
+|---|---|---|
+| ALLOW | relayed unchanged | relayed unchanged |
+| DENY | replaced by a tool error `Response withheld by PRÆTORE. Evidence id: ...` | relayed, with a warning |
+| no decision, or the receipt could not be written | withheld | withheld |
+
+A response rule decides on the response, not the call:
+
+```sh
+praetore-mcp policy deny --id no-keys-from-fetch --result --tool fetch --detect secret
+```
+
+`--result` takes DENY and ALLOW only (a response cannot wait for approval)
+and refuses `--arg-*` (a response has no arguments); enforce and
+`policy check` refuse a hand-written rule that does either. On a home that
+did not inspect responses, the first `--result` rule also adds what
+`policy inspect-results` adds, so a declared `mcp.tools/result` always has
+its ALLOW rule. A server line that is not strict JSON (invalid, or with a
+duplicated key) while calls are pending is dropped in enforce, and each
+pending call it names gets the withheld error. Responses are matched to
+calls by JSON-RPC id, with a number matched by value (`1` and `1.0` are
+one id). The flow and its invariant are in
+[`docs/formal/ResultInspection.tla`](../../docs/formal/ResultInspection.tla).
+
 ## Message handling
 
 * Messages are newline-delimited JSON-RPC 2.0 (the MCP stdio transport). All
@@ -1157,9 +1201,15 @@ each evidence receipt on its own.
 * stdio transport only. HTTP / SSE / Streamable HTTP MCP servers are not
   proxied yet; `install` skips them.
 * Content detectors are deterministic patterns, not a classifier. They
-  see the arguments of a `tools/call`, not what the server returns, and an
-  attacker who knows the patterns can phrase around them. They narrow what
-  an allowed tool runs; the ALLOW rules are still the boundary.
+  see the arguments of a `tools/call` and, with `policy inspect-results`,
+  the server's response to it. An attacker who knows the patterns can
+  phrase around them. They narrow what an allowed tool runs; the ALLOW
+  rules are still the boundary.
+* Response inspection covers responses to forwarded `tools/call` requests
+  only. Requests the server sends on its own (sampling, elicitation),
+  notifications, and the tool descriptions in `tools/list` are relayed
+  unread. A second response with an id already answered is relayed
+  unread.
 * Path checks are point-in-time (TOCTOU). Arguments covered by a
   `PathPrefix` rule are resolved when the proxy decides; the MCP server opens
   the path afterwards. Replacing a directory with a symlink between the two

@@ -224,6 +224,7 @@ fn proposal(
     let rule = policy::build_rule(
         effect,
         &RuleSpec {
+            stage: policy::Stage::Call,
             id,
             server: Some(server.to_owned()),
             tool: Some(tool.name.clone()),
@@ -463,6 +464,7 @@ mod tests {
         let deny = policy::build_rule(
             PolicyEffect::Deny,
             &RuleSpec {
+                stage: policy::Stage::Call,
                 id: "no-reads".into(),
                 server: Some("fs".into()),
                 tool: Some("read_file".into()),

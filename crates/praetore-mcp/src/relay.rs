@@ -3,8 +3,9 @@
 //! Two directions, each one thread, each preserving order:
 //! * client→server (this process's stdin → child stdin), where `tools/call`
 //!   is gated synchronously, so evaluation only delays later client lines;
-//! * server→client (child stdout → this process's stdout), never parsed and
-//!   never blocked by evaluation.
+//! * server→client (child stdout → this process's stdout), where the response
+//!   to each forwarded `tools/call` is evaluated ([`crate::responses`]) and
+//!   every other line is relayed unread.
 //!
 //! Both directions write to our stdout (blocked replies and server output),
 //! so whole lines are written under one mutex. The child's stderr is
@@ -12,9 +13,10 @@
 
 use crate::shown::Show;
 use crate::{
-    gate::{Evaluator, Gate, GateError, Mode, Verdict},
+    gate::{Evaluator, ForwardedCall, Gate, GateError, Mode, Verdict},
     proxy::{handle_client_line, oversized_line_response},
     report::{self, SessionLog, SessionMeta},
+    responses::{Pending, handle_server_line},
     store::Home,
     unparsed::UnparsedLine,
 };
@@ -63,6 +65,20 @@ impl Evaluator for GateOrError {
             ))),
         }
     }
+
+    fn evaluate_result(
+        &mut self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Option<Verdict>, GateError> {
+        match &mut self.0 {
+            Ok(gate) => gate.evaluate_result(server, call, response),
+            Err(error) => Err(GateError::Failed(format!(
+                "praetore-mcp is not ready: {error}"
+            ))),
+        }
+    }
 }
 
 /// Records which receipts this session journaled, for the session report.
@@ -84,6 +100,21 @@ impl<E: Evaluator> Evaluator for Recording<E> {
     fn record_unparsed(&mut self, server: &str, line: &UnparsedLine) -> Result<Verdict, GateError> {
         let verdict = self.inner.record_unparsed(server, line)?;
         if verdict.journaled.is_ok() {
+            self.log.record(&verdict.evidence_id);
+        }
+        Ok(verdict)
+    }
+
+    fn evaluate_result(
+        &mut self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Option<Verdict>, GateError> {
+        let verdict = self.inner.evaluate_result(server, call, response)?;
+        if let Some(verdict) = &verdict
+            && verdict.journaled.is_ok()
+        {
             self.log.record(&verdict.evidence_id);
         }
         Ok(verdict)
@@ -457,11 +488,21 @@ pub fn run(options: WrapOptions) -> i32 {
             "praetore-mcp: WARNING the server is started through {launcher:?}, which usually runs it in another mount namespace or on another host. Path rules are checked against THIS machine's filesystem; the server may resolve the same path to a different file. This setup is not supported by the path check (defense in depth only)."
         );
     }
+    if gate.as_ref().is_ok_and(|gate| !gate.inspects_results()) {
+        eprintln!(
+            "praetore-mcp: WARNING the policy does not declare {:?}: server responses are relayed UNREAD (no receipt, no content detectors). Turn it on with `{}`.",
+            crate::store::RESULT_ACTION_TYPE,
+            crate::commands::command("policy inspect-results", &options.home.root)
+        );
+    }
     let log = SessionLog::default();
-    let mut evaluator = Recording {
+    // Both directions evaluate: client lines (tools/call) and server lines
+    // (the response to a forwarded call).
+    let evaluator = Arc::new(Mutex::new(Recording {
         inner: GateOrError(gate),
         log: log.clone(),
-    };
+    }));
+    let pending = Arc::new(Pending::default());
 
     #[cfg(windows)]
     let program = resolve_command(
@@ -501,6 +542,9 @@ pub fn run(options: WrapOptions) -> i32 {
     let server_to_client = {
         let stdout = Arc::clone(&stdout);
         let events = events.clone();
+        let evaluator = Arc::clone(&evaluator);
+        let pending = Arc::clone(&pending);
+        let name = options.name.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(child_stdout);
             let mut buf = Vec::new();
@@ -509,7 +553,22 @@ pub fn run(options: WrapOptions) -> i32 {
                 match reader.read_until(b'\n', &mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
-                        if write_locked(&stdout, &buf).is_err() {
+                        // Only a line that may answer a forwarded call waits
+                        // for the evaluator; the rest is relayed unread.
+                        let outcome = (!pending.is_empty()).then(|| {
+                            let mut evaluator = evaluator.lock().unwrap_or_else(|e| e.into_inner());
+                            handle_server_line(&buf, mode, &name, &pending, &mut *evaluator)
+                        });
+                        let bytes = match &outcome {
+                            Some(outcome) => {
+                                for warning in &outcome.warnings {
+                                    eprintln!("{warning}");
+                                }
+                                &outcome.to_client[..]
+                            }
+                            None => &buf[..],
+                        };
+                        if !bytes.is_empty() && write_locked(&stdout, bytes).is_err() {
                             break;
                         }
                     }
@@ -559,7 +618,13 @@ pub fn run(options: WrapOptions) -> i32 {
                     }
                 }
                 Ok(LineRead::Line) => {
-                    let outcome = handle_client_line(&buf, mode, &name, &mut evaluator);
+                    let outcome = {
+                        let mut evaluator = evaluator.lock().unwrap_or_else(|e| e.into_inner());
+                        handle_client_line(&buf, mode, &name, &mut *evaluator)
+                    };
+                    // Before the server can see the call, so its response
+                    // always finds it.
+                    pending.insert_all(&outcome.forwarded);
                     for warning in &outcome.warnings {
                         eprintln!("{warning}");
                     }

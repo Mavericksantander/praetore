@@ -9,7 +9,7 @@
 //! REQUIRE_APPROVAL rule really yields REQUIRE_APPROVAL.
 
 use crate::detect::Detector;
-use crate::store::{ACTION_TYPE, CAPABILITY};
+use crate::store::{ACTION_TYPE, CAPABILITY, RESULT_ACTION_TYPE};
 use praetore_core::{MatchOperator, Policy, PolicyCondition, PolicyEffect, PolicyRule};
 use serde_json::Value;
 
@@ -30,9 +30,28 @@ pub struct ArgCondition {
     pub value: Value,
 }
 
+/// What a rule decides on: the client's `tools/call`, or the server's
+/// response to a forwarded one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Call,
+    Result,
+}
+
+impl Stage {
+    pub fn action_type(self) -> &'static str {
+        match self {
+            Stage::Call => ACTION_TYPE,
+            Stage::Result => RESULT_ACTION_TYPE,
+        }
+    }
+}
+
 /// A rule request from the command line.
 #[derive(Debug, Clone, Default)]
 pub struct RuleSpec {
+    pub stage: Stage,
     pub id: String,
     pub server: Option<String>,
     pub tool: Option<String>,
@@ -101,7 +120,15 @@ pub fn build_rule(effect: PolicyEffect, spec: &RuleSpec) -> Result<PolicyRule, S
             "--arg-* without --tool or --server: in v2 policies a call that lacks the argument counts as \"unknown\", which matches DENY/REQUIRE_APPROVAL rules, so this rule would also hit every call of every tool that has no such argument. Add --tool/--server, or pass --any-tool if that is intended".into()
         });
     }
-    let mut rule = base_rule(spec.id.clone(), effect);
+    if spec.stage == Stage::Result {
+        if effect == PolicyEffect::RequireApproval {
+            return Err("--result with require-approval: a response cannot wait for approval, the tool has already run. Use deny or allow".into());
+        }
+        if !spec.args.is_empty() {
+            return Err("--arg-* with --result: a response has no arguments, so the condition would be unknown and match every DENY. Use --tool, --server or --detect".into());
+        }
+    }
+    let mut rule = base_rule(spec.id.clone(), spec.stage.action_type(), effect);
     if let Some(server) = &spec.server {
         rule = rule.with_target(server.clone());
     }
@@ -125,9 +152,9 @@ pub fn build_rule(effect: PolicyEffect, spec: &RuleSpec) -> Result<PolicyRule, S
     Ok(rule)
 }
 
-/// Every generated rule: the MCP action type, bound to its capability.
-fn base_rule(id: String, effect: PolicyEffect) -> PolicyRule {
-    PolicyRule::new(id, ACTION_TYPE, effect).with_capability(CAPABILITY)
+/// Every generated rule: an MCP action type, bound to its capability.
+fn base_rule(id: String, action_type: &str, effect: PolicyEffect) -> PolicyRule {
+    PolicyRule::new(id, action_type, effect).with_capability(CAPABILITY)
 }
 
 /// `detect.<name>` Exact true.
@@ -143,11 +170,34 @@ pub fn detector_rules() -> Vec<PolicyRule> {
         .map(|detector| {
             base_rule(
                 format!("detect-{}", detector.name()),
+                ACTION_TYPE,
                 detector.default_effect(),
             )
             .with_parameter_condition(fired(detector))
         })
         .collect()
+}
+
+/// The response rules `init` writes: `allow-tool-results`, and one
+/// `detect-result-<name>` rule per [`Detector::result_effect`]. Without an
+/// ALLOW rule every response would be withheld (default deny).
+pub fn result_rules() -> Vec<PolicyRule> {
+    std::iter::once(base_rule(
+        "allow-tool-results".into(),
+        RESULT_ACTION_TYPE,
+        PolicyEffect::Allow,
+    ))
+    .chain(Detector::ALL.into_iter().filter_map(|detector| {
+        Some(
+            base_rule(
+                format!("detect-result-{}", detector.name()),
+                RESULT_ACTION_TYPE,
+                detector.result_effect()?,
+            )
+            .with_parameter_condition(fired(detector)),
+        )
+    }))
+    .collect()
 }
 
 /// Serializes and re-parses with `Policy::from_json`, so the exact bytes that
@@ -190,6 +240,11 @@ pub fn add_rules(policy: &Policy, rules: Vec<PolicyRule>) -> Result<String, Stri
         .action_classes
         .entry(ACTION_TYPE.to_owned())
         .or_insert(praetore_core::ActionClass::Mission);
+    // A response rule turns response inspection on: its action type must be
+    // declared, or the rule would never be evaluated.
+    if rules.iter().any(|r| r.action_type == RESULT_ACTION_TYPE) {
+        turn_on_results(&mut updated, &rules);
+    }
     for rule in rules {
         if updated.rules.iter().any(|r| r.id == rule.id) {
             return Err(format!("a rule with id {:?} already exists", rule.id));
@@ -198,6 +253,34 @@ pub fn add_rules(policy: &Policy, rules: Vec<PolicyRule>) -> Result<String, Stri
     }
     bump(&mut updated)?;
     render_validated(&updated)
+}
+
+/// [`add_rules`], and declares [`RESULT_ACTION_TYPE`] even when `rules`
+/// is empty (every rule already there), so inspection is on afterwards.
+pub fn add_rules_with_results(policy: &Policy, rules: Vec<PolicyRule>) -> Result<String, String> {
+    let mut declared = policy.clone();
+    turn_on_results(&mut declared, &rules);
+    add_rules(&declared, rules)
+}
+
+/// Declares [`RESULT_ACTION_TYPE`]. When it was not declared yet, also adds
+/// every [`result_rules`] rule that neither `policy` nor `adding` has: a
+/// declared action type with no ALLOW rule would default-deny every
+/// response, so inspection is turned on only as the whole set.
+fn turn_on_results(policy: &mut Policy, adding: &[PolicyRule]) {
+    if policy.action_classes.contains_key(RESULT_ACTION_TYPE) {
+        return;
+    }
+    policy.action_classes.insert(
+        RESULT_ACTION_TYPE.to_owned(),
+        praetore_core::ActionClass::Mission,
+    );
+    let present = |id: &str| policy.rules.iter().chain(adding).any(|r| r.id == id);
+    let missing: Vec<_> = result_rules()
+        .into_iter()
+        .filter(|rule| !present(&rule.id))
+        .collect();
+    policy.rules.extend(missing);
 }
 
 /// Removes a rule by id; returns the new file contents.
@@ -271,7 +354,9 @@ pub fn render_list(policy: &Policy) -> String {
                 .iter()
                 .map(|c| condition_label("context.", c)),
         );
-        if rule.action_type != ACTION_TYPE {
+        if rule.action_type == RESULT_ACTION_TYPE {
+            conditions.push("on server response".into());
+        } else if rule.action_type != ACTION_TYPE {
             conditions.push(format!(
                 "action_type={} (never matches MCP calls)",
                 rule.action_type
@@ -317,8 +402,21 @@ pub fn dotted_argument_field(key: &str) -> Option<&str> {
 pub fn enforce_refusals(policy: &Policy) -> Vec<String> {
     let mut found = Vec::new();
     for rule in &policy.rules {
+        let on_result = rule.action_type == RESULT_ACTION_TYPE;
+        if on_result && rule.effect == PolicyEffect::RequireApproval {
+            found.push(format!(
+                "rule {:?} asks for approval of a server response, which cannot wait: the tool has already run",
+                rule.id
+            ));
+        }
         for condition in &rule.parameter_conditions {
             let key = &condition.key;
+            if on_result && (key == "arguments" || key.starts_with("arguments")) {
+                found.push(format!(
+                    "rule {:?} condition {key:?}: a server response has no arguments",
+                    rule.id
+                ));
+            }
             if dotted_argument_field(key).is_some() {
                 found.push(format!(
                     "rule {:?} condition {key:?} matches a literal top-level argument key (nested fields are not supported)",
@@ -357,14 +455,23 @@ pub fn lint(policy: &Policy, program: &str, dir_suffix: &str) -> Vec<String> {
                 .into(),
         );
     }
-    if !policy.rules.iter().any(|r| r.effect == PolicyEffect::Allow) {
+    let allows = |action_type: &str| {
+        policy
+            .rules
+            .iter()
+            .any(|r| r.effect == PolicyEffect::Allow && r.action_type == action_type)
+    };
+    if !allows(ACTION_TYPE) {
         warnings.push(format!(
             "no ALLOW rule: in enforce mode every tools/call is denied by default; allow a tool with `{program} policy allow --id ID --server NAME --tool NAME{dir_suffix}`"
         ));
     }
-    if policy.rules.iter().any(|r| r.effect == PolicyEffect::Allow)
-        && !policy.rules.iter().any(|r| content_only(r).is_some())
-    {
+    if policy.action_classes.contains_key(RESULT_ACTION_TYPE) && !allows(RESULT_ACTION_TYPE) {
+        warnings.push(format!(
+            "no ALLOW rule for server responses: in enforce mode every response to an allowed call is withheld; add `{program} policy allow --id allow-tool-results --result --any-tool{dir_suffix}`"
+        ));
+    }
+    if allows(ACTION_TYPE) && !policy.rules.iter().any(|r| content_only(r).is_some()) {
         warnings.push(format!(
             "no content detector rule: an allowed tool runs whatever its arguments contain; add one with `{program} policy deny --id ID --detect NAME{dir_suffix}` (detectors: {})",
             Detector::names()
@@ -374,7 +481,14 @@ pub fn lint(policy: &Policy, program: &str, dir_suffix: &str) -> Vec<String> {
         warnings.push(warning);
     }
     for rule in &policy.rules {
-        if rule.action_type != ACTION_TYPE {
+        if rule.action_type == RESULT_ACTION_TYPE
+            && !policy.action_classes.contains_key(RESULT_ACTION_TYPE)
+        {
+            warnings.push(format!(
+                "rule {:?}: the policy does not declare {RESULT_ACTION_TYPE:?} in action_classes, so responses are not inspected and this rule is never evaluated",
+                rule.id
+            ));
+        } else if rule.action_type != ACTION_TYPE && rule.action_type != RESULT_ACTION_TYPE {
             warnings.push(format!(
                 "rule {:?}: action_type {:?} never matches MCP calls ({ACTION_TYPE})",
                 rule.id, rule.action_type
