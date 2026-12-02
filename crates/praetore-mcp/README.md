@@ -166,8 +166,11 @@ praetore-mcp report       # from 0.3.6; writes the last session's report again
 #    nothing and does not prove a person reviewed the session
 
 # 7. Add rules (no JSON editing), check them, then restart the client.
-#    The policy from init has no rules: in enforce, a tool no ALLOW rule
-#    covers is denied. Allow the tools you want, one rule per tool.
+#    The policy from init has no ALLOW rule: in enforce, a tool no ALLOW
+#    rule covers is denied. Allow the tools you want, one rule per tool.
+#    Its detect-* rules still deny or hold an allowed call whose arguments
+#    carry a secret, a credential path, a prompt injection, exfiltration or
+#    a payload piped into a shell (see "Content detectors").
 praetore-mcp policy allow --id allow-list --server filesystem --tool list_directory
 praetore-mcp policy allow --id allow-read --server filesystem --tool read_text_file
 praetore-mcp policy deny --id deny-delete --server filesystem --tool delete_file
@@ -569,8 +572,9 @@ time is only as trustworthy as the attester key that signed it.
 
 `DIR/policy.json` is a PRÆTORE policy, format 2 with semantics v2 (see
 [`docs/policy-language.md`](../../docs/policy-language.md)). The policy
-`init` writes from 0.3.5 has no rules and no `allow-all-mcp-tool-calls`
-rule, and declares the action type `mcp.tools/call` as `Mission` in
+`init` writes from 0.3.5 has no ALLOW rule and no `allow-all-mcp-tool-calls`
+rule (from the next release it has the `detect-*` rules described in
+"Content detectors"), and declares the action type `mcp.tools/call` as `Mission` in
 `action_classes`.
 
 **Default deny in enforce (from 0.3.5).** With no rule matching, a
@@ -843,6 +847,37 @@ Things to know:
   `context_conditions` on `praetore.mode`.
 * Every receipt records the policy digest. Compare it with
   `praetore-mcp policy check` or `praetore-verify policy-digest`.
+
+### Content detectors
+
+The gate runs five deterministic detectors over the full arguments of every
+`tools/call` (keys and string values, after NFKC, removal of invisible
+format characters and case folding) and writes each result into the signed
+action as a boolean parameter. The receipt records it; a detector never
+decides by itself.
+
+| Parameter | Fires on | Rule `init` writes |
+|---|---|---|
+| `detect.secret` | private key blocks, AWS/GitHub/Slack/Anthropic/OpenAI token shapes, `aws_secret_access_key` | `detect-secret`: DENY |
+| `detect.credential_path` | `.ssh/id_`, `.aws/credentials`, `.netrc`, `/etc/shadow`, `.kube/config`, ... | `detect-credential_path`: REQUIRE_APPROVAL |
+| `detect.prompt_injection` | "ignore / disregard / forget / override" + a scope word + "instructions / rules / prompt" within five words | `detect-prompt_injection`: REQUIRE_APPROVAL |
+| `detect.exfiltration` | a pipe into `curl`/`wget`/`nc`/..., or `curl -d @file`, `--upload-file`, `wget --post-file` | `detect-exfiltration`: DENY |
+| `detect.piped_exec` | decoded or downloaded content piped into a shell (`base64 -d \| sh`, `curl ... \| bash`) | `detect-piped_exec`: DENY |
+
+DENY and REQUIRE_APPROVAL take precedence over ALLOW, so a call to an
+allowed tool whose arguments fire a detector is still refused or held.
+Arguments too large to inline are scanned all the same. Add a detector rule
+of your own, scoped or not:
+
+```sh
+praetore-mcp policy deny --id no-secrets-to-slack --server slack --detect secret
+praetore-mcp policy require-approval --id hold-injection --detect prompt_injection
+```
+
+A `detect.<name>` condition must name one of the five detectors and be
+`Exact` `true` or `false`; `wrap --mode enforce` refuses to load any other,
+and `policy check` reports it. A home created before this release has no
+`detect-*` rules; `policy coverage` says so and prints the command to add one.
 
 ## Message handling
 
@@ -1121,6 +1156,10 @@ each evidence receipt on its own.
 
 * stdio transport only. HTTP / SSE / Streamable HTTP MCP servers are not
   proxied yet; `install` skips them.
+* Content detectors are deterministic patterns, not a classifier. They
+  see the arguments of a `tools/call`, not what the server returns, and an
+  attacker who knows the patterns can phrase around them. They narrow what
+  an allowed tool runs; the ALLOW rules are still the boundary.
 * Path checks are point-in-time (TOCTOU). Arguments covered by a
   `PathPrefix` rule are resolved when the proxy decides; the MCP server opens
   the path afterwards. Replacing a directory with a symlink between the two

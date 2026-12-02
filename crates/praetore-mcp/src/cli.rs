@@ -43,7 +43,8 @@ Usage:
                          -- <command> [args...]
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
-                         [--arg-prefix KEY=VALUE]... [--any-tool] [--dir DIR]
+                         [--arg-prefix KEY=VALUE]... [--detect NAME]... [--any-tool]
+                         [--dir DIR]
   praetore-mcp policy remove --id ID [--dir DIR]
 
   praetore-mcp <command> --help
@@ -51,8 +52,10 @@ Usage:
 
 DIR defaults to $PRAETORE_MCP_HOME, then ~/.praetore/mcp.
 Keys created by `init` are LOCAL/DEV keys, including a separate approver
-key. The policy written by `init` has no rules: in enforce mode every
-tools/call is denied until a `policy allow` rule allows it. Observe mode
+key. The policy written by `init` has no ALLOW rule: in enforce mode every
+tools/call is denied until a `policy allow` rule allows it. It has one
+rule per content detector (detect-secret, ...): an allowed call whose
+arguments fire one is still denied or held for approval. Observe mode
 records a DENY and forwards the call; it still refuses unclassified calls,
 calls whose receipt cannot be written, unparseable lines that may name a
 safety* tool, lines over 32 MiB and batches with a refused call, and, when
@@ -82,10 +85,14 @@ Exit codes:
 const INIT_HELP: &str = "Usage: praetore-mcp init [--dir DIR]
 
 Creates LOCAL/DEV Ed25519 keys (0600), a signed authority, trust pins for
-praetore-verify, a v2 policy with no rules, and the receipts journal under
-DIR. The approver key is separate from the issuer, agent and attester keys.
+praetore-verify, a v2 policy, and the receipts journal under DIR. The
+approver key is separate from the issuer, agent and attester keys.
 
-With no rules, every tools/call is denied by default in enforce mode. Only
+The policy has no ALLOW rule, so every tools/call is denied by default in
+enforce mode. Its only rules are the content detector rules: detect-secret,
+detect-exfiltration and detect-piped_exec deny, detect-credential_path and
+detect-prompt_injection require approval, whatever ALLOW rule you add later.
+Every receipt records each detector as a detect.<name> parameter. Only
 tools/call is evaluated: initialize, tools/list and the rest of the MCP
 traffic pass, so a client can start the server and list its tools. Observe
 mode records a DENY and forwards the call, but it still refuses a tools/call
@@ -421,7 +428,8 @@ const POLICY_HELP: &str = "Usage:
                          -- <command> [args...]
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
-                         [--arg-prefix KEY=VALUE]... [--any-tool] [--dir DIR]
+                         [--arg-prefix KEY=VALUE]... [--detect NAME]... [--any-tool]
+                         [--dir DIR]
   praetore-mcp policy remove --id ID [--dir DIR]
 
 Reads and edits DIR/policy.json. Every change is re-validated and a backup is
@@ -643,7 +651,7 @@ fn cmd_init(args: &[String]) -> Result<i32, String> {
             println!("    {}", home.approver_pin().shown());
             println!("  signed authority: {}", home.authority().shown());
             println!(
-                "  policy (v2, no rules: default deny): {}",
+                "  policy (v2, no ALLOW rule: default deny; content detector rules): {}",
                 home.policy().shown()
             );
             println!("  receipts journal: {}", home.receipts_dir().shown());
@@ -1723,24 +1731,21 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
                     for warning in &warnings {
                         println!("warning: {warning}");
                     }
-                    let dotted = policy::literal_dotted_argument_rules(&parsed_policy);
-                    if !dotted.is_empty() {
-                        println!(
-                            "INVALID: {} argument condition(s) use arguments.<a.b>, which matches a literal top-level key the caller controls, not a nested field. Nested fields are not supported, and enforce mode will not load this policy.",
-                            dotted.len()
-                        );
+                    let refusals = policy::enforce_refusals(&parsed_policy);
+                    for refusal in &refusals {
+                        println!("INVALID: {refusal}; enforce mode will not load this policy.");
                     }
                     // Build the same engine `wrap` builds, so key/pin/policy
                     // problems surface here instead of as refused calls.
-                    // Observe still loads a dotted key (the check above is
-                    // what fails the command). Enforce refuses it in Gate::load.
+                    // Observe still loads a refused condition (the check above
+                    // is what fails the command). Enforce refuses it in Gate::load.
                     let engine = if home.is_initialized() {
                         crate::gate::Gate::load(&home, Mode::Observe).map(|_| ())
                     } else {
                         Err(format!("{} is not initialized", home.root.shown()))
                     };
                     match engine {
-                        Ok(()) if dotted.is_empty() => {
+                        Ok(()) if refusals.is_empty() => {
                             println!(
                                 "OK {} policy {} v{}: {} rule(s), digest {digest}, {} warning(s); HighAssurance engine starts",
                                 path.shown(),
@@ -1860,12 +1865,27 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
             let parsed = parse_multi(
                 rest,
                 &["--dir", "--id", "--server", "--tool"],
-                &["--arg-exact", "--arg-path-prefix", "--arg-prefix"],
+                &[
+                    "--arg-exact",
+                    "--arg-path-prefix",
+                    "--arg-prefix",
+                    "--detect",
+                ],
                 &["--any-tool"],
                 false,
             )?;
             let mut conditions = Vec::new();
+            let mut detect = Vec::new();
             for (flag, value) in &parsed.multi {
+                if flag == "--detect" {
+                    detect.push(crate::detect::Detector::parse(value).ok_or_else(|| {
+                        format!(
+                            "unknown detector {value:?} (known: {})",
+                            crate::detect::Detector::names()
+                        )
+                    })?);
+                    continue;
+                }
                 let operator = match flag.as_str() {
                     "--arg-exact" => ArgOperator::Exact,
                     "--arg-path-prefix" => ArgOperator::PathPrefix,
@@ -1881,6 +1901,7 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
                 server: parsed.value("--server").map(str::to_owned),
                 tool: parsed.value("--tool").map(str::to_owned),
                 args: conditions,
+                detect,
                 any_tool: parsed.flag("--any-tool"),
             };
             let rule = policy::build_rule(effect, &spec)?;

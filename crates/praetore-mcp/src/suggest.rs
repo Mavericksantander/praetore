@@ -228,6 +228,7 @@ fn proposal(
             server: Some(server.to_owned()),
             tool: Some(tool.name.clone()),
             args: Vec::new(),
+            detect: Vec::new(),
             any_tool: false,
         },
     )?;
@@ -466,6 +467,7 @@ mod tests {
                 server: Some("fs".into()),
                 tool: Some("read_file".into()),
                 args: Vec::new(),
+                detect: Vec::new(),
                 any_tool: false,
             },
         )

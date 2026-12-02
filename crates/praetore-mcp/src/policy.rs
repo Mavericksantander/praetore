@@ -8,6 +8,7 @@
 //! proxy always sets the target, so generated rules are always bound and a
 //! REQUIRE_APPROVAL rule really yields REQUIRE_APPROVAL.
 
+use crate::detect::Detector;
 use crate::store::{ACTION_TYPE, CAPABILITY};
 use praetore_core::{MatchOperator, Policy, PolicyCondition, PolicyEffect, PolicyRule};
 use serde_json::Value;
@@ -36,6 +37,8 @@ pub struct RuleSpec {
     pub server: Option<String>,
     pub tool: Option<String>,
     pub args: Vec<ArgCondition>,
+    /// Detectors that must have fired (`detect.<name>` Exact true).
+    pub detect: Vec<Detector>,
     pub any_tool: bool,
 }
 
@@ -88,7 +91,9 @@ pub fn build_rule(effect: PolicyEffect, spec: &RuleSpec) -> Result<PolicyRule, S
     if spec.id.trim().is_empty() || spec.id != spec.id.trim() {
         return Err("--id must be a non-empty identifier without surrounding spaces".into());
     }
-    let scoped = spec.server.is_some() || spec.tool.is_some();
+    // A detector key is on every call, so a detector condition narrows the
+    // rule to the calls where it fired: it is a selector like --tool.
+    let scoped = spec.server.is_some() || spec.tool.is_some() || !spec.detect.is_empty();
     if !scoped && !spec.any_tool {
         return Err(if spec.args.is_empty() {
             "this rule has no --server, --tool or --arg-*; it would match EVERY tool call. Pass --any-tool if that is intended".into()
@@ -96,8 +101,7 @@ pub fn build_rule(effect: PolicyEffect, spec: &RuleSpec) -> Result<PolicyRule, S
             "--arg-* without --tool or --server: in v2 policies a call that lacks the argument counts as \"unknown\", which matches DENY/REQUIRE_APPROVAL rules, so this rule would also hit every call of every tool that has no such argument. Add --tool/--server, or pass --any-tool if that is intended".into()
         });
     }
-    let mut rule =
-        PolicyRule::new(spec.id.clone(), ACTION_TYPE, effect).with_capability(CAPABILITY);
+    let mut rule = base_rule(spec.id.clone(), effect);
     if let Some(server) = &spec.server {
         rule = rule.with_target(server.clone());
     }
@@ -115,7 +119,35 @@ pub fn build_rule(effect: PolicyEffect, spec: &RuleSpec) -> Result<PolicyRule, S
         rule =
             rule.with_parameter_condition(PolicyCondition::new(key, operator, arg.value.clone()));
     }
+    for detector in &spec.detect {
+        rule = rule.with_parameter_condition(fired(*detector));
+    }
     Ok(rule)
+}
+
+/// Every generated rule: the MCP action type, bound to its capability.
+fn base_rule(id: String, effect: PolicyEffect) -> PolicyRule {
+    PolicyRule::new(id, ACTION_TYPE, effect).with_capability(CAPABILITY)
+}
+
+/// `detect.<name>` Exact true.
+fn fired(detector: Detector) -> PolicyCondition {
+    PolicyCondition::exact(detector.key(), Value::Bool(true))
+}
+
+/// One rule per detector, `detect-<name>`, with its
+/// [`Detector::default_effect`]. Part of the policy `init` writes.
+pub fn detector_rules() -> Vec<PolicyRule> {
+    Detector::ALL
+        .into_iter()
+        .map(|detector| {
+            base_rule(
+                format!("detect-{}", detector.name()),
+                detector.default_effect(),
+            )
+            .with_parameter_condition(fired(detector))
+        })
+        .collect()
 }
 
 /// Serializes and re-parses with `Policy::from_json`, so the exact bytes that
@@ -274,13 +306,40 @@ pub fn dotted_argument_field(key: &str) -> Option<&str> {
     field.contains('.').then_some(field)
 }
 
-/// Rules whose parameter conditions use [`dotted_argument_field`].
-pub fn literal_dotted_argument_rules(policy: &Policy) -> Vec<(String, String)> {
+/// Why enforce mode refuses to load `policy`, one message per condition;
+/// empty when it loads. `wrap --mode enforce` and `policy check` both use it.
+///
+/// - `arguments.<a.b>` matches a literal top-level argument key the caller
+///   controls, not a nested field.
+/// - `detect.<name>` must name a [`Detector`] and compare it `Exact` to a
+///   boolean: any other key is never written by the gate, so a DENY rule on
+///   it would match every call and an ALLOW rule none.
+pub fn enforce_refusals(policy: &Policy) -> Vec<String> {
     let mut found = Vec::new();
     for rule in &policy.rules {
         for condition in &rule.parameter_conditions {
-            if dotted_argument_field(&condition.key).is_some() {
-                found.push((rule.id.clone(), condition.key.clone()));
+            let key = &condition.key;
+            if dotted_argument_field(key).is_some() {
+                found.push(format!(
+                    "rule {:?} condition {key:?} matches a literal top-level argument key (nested fields are not supported)",
+                    rule.id
+                ));
+            }
+            if let Some(name) = key.strip_prefix(crate::detect::KEY_PREFIX) {
+                if Detector::parse(name).is_none() {
+                    found.push(format!(
+                        "rule {:?} condition {key:?} names no detector (known: {})",
+                        rule.id,
+                        Detector::names()
+                    ));
+                } else if condition.operator != MatchOperator::Exact
+                    || !condition.expected.is_boolean()
+                {
+                    found.push(format!(
+                        "rule {:?} condition {key:?} must be Exact true or false",
+                        rule.id
+                    ));
+                }
             }
         }
     }
@@ -301,6 +360,14 @@ pub fn lint(policy: &Policy, program: &str, dir_suffix: &str) -> Vec<String> {
     if !policy.rules.iter().any(|r| r.effect == PolicyEffect::Allow) {
         warnings.push(format!(
             "no ALLOW rule: in enforce mode every tools/call is denied by default; allow a tool with `{program} policy allow --id ID --server NAME --tool NAME{dir_suffix}`"
+        ));
+    }
+    if policy.rules.iter().any(|r| r.effect == PolicyEffect::Allow)
+        && !policy.rules.iter().any(|r| content_only(r).is_some())
+    {
+        warnings.push(format!(
+            "no content detector rule: an allowed tool runs whatever its arguments contain; add one with `{program} policy deny --id ID --detect NAME{dir_suffix}` (detectors: {})",
+            Detector::names()
         ));
     }
     if let Some(warning) = allow_all_warning(policy, program, dir_suffix) {
@@ -473,6 +540,30 @@ fn contributed(rule: &PolicyRule) -> Option<Outcome> {
     }
 }
 
+/// A rule that applies to every tool of every server and matches on
+/// content detectors alone (`detect-*` rules from `init`, or `policy deny
+/// --detect NAME` without --tool/--server). `coverage` prints these once,
+/// not per tool. Returns the detector names, or `None` for any other rule.
+pub fn content_only(rule: &PolicyRule) -> Option<Vec<&str>> {
+    if rule.action_type != ACTION_TYPE
+        || rule.target.is_some()
+        || !rule.context_conditions.is_empty()
+        || rule.parameter_conditions.is_empty()
+    {
+        return None;
+    }
+    rule.parameter_conditions
+        .iter()
+        .map(|c| {
+            let name = c.key.strip_prefix(crate::detect::KEY_PREFIX)?;
+            (Detector::parse(name).is_some()
+                && c.operator == MatchOperator::Exact
+                && c.expected == Value::Bool(true))
+            .then_some(name)
+        })
+        .collect()
+}
+
 enum Scope {
     No,
     Always,
@@ -598,6 +689,9 @@ pub fn coverage(policy: &Policy, server: &str, tools: &[String]) -> Vec<ToolCove
                 let Some(effect) = contributed(rule) else {
                     continue;
                 };
+                if content_only(rule).is_some() {
+                    continue;
+                }
                 match scope(rule, server, tool) {
                     Scope::No => {}
                     Scope::Always => {
@@ -770,6 +864,32 @@ pub fn render_coverage(
             depends
         ));
     }
+    let content: Vec<String> = policy
+        .rules
+        .iter()
+        .filter_map(|rule| {
+            let names = content_only(rule)?;
+            let effect = contributed(rule)?;
+            Some(format!(
+                "{} {} when {}",
+                crate::proxy::display_safe(&rule.id),
+                effect.label(),
+                names.join(" and ")
+            ))
+        })
+        .collect();
+    out.push('\n');
+    if content.is_empty() {
+        out.push_str(&format!(
+            "no content detector rule: an allowed tool runs whatever its arguments contain; add one with `{program} policy deny --id ID --detect NAME{dir_suffix}` (detectors: {})\n",
+            Detector::names()
+        ));
+    } else {
+        out.push_str(&format!(
+            "every tool, before the decision above: {}\n",
+            content.join(" | ")
+        ));
+    }
     out.push_str(&render_allow_suggestions(
         policy, server, report, program, dir_suffix,
     ));
@@ -865,7 +985,7 @@ mod tests {
         assert_eq!(value["parameter_conditions"][1]["operator"], "PathPrefix");
         let text = add_rule(&default_policy(), rule).unwrap();
         let policy = Policy::from_json(&text).unwrap();
-        assert_eq!(policy.rules.len(), 1);
+        assert_eq!(policy.rules.len(), default_policy().rules.len() + 1);
         assert_eq!(policy.version, 2);
         // The only finding is that nothing is allowed (default deny).
         let warnings = lint(&policy, "praetore-mcp", "");
@@ -958,7 +1078,7 @@ mod tests {
                 && listing.contains("delete_file")
         );
         let policy = Policy::from_json(&remove_rule(&policy, "deny-delete").unwrap()).unwrap();
-        assert_eq!(policy.rules.len(), 0);
+        assert_eq!(policy.rules, default_policy().rules);
         assert_eq!(policy.version, 3);
         assert!(remove_rule(&policy, "nope").is_err());
     }
@@ -1247,7 +1367,7 @@ mod tests {
         let action = Action::new(
             ACTION_TYPE,
             Some("fs".into()),
-            json!({"server": "fs", "tool": "write", "arguments": {}}),
+            crate::gate::build_parameters("fs", &json!({"name": "write", "arguments": {}}), false),
         )
         .unwrap();
         let mission = policy.classify(action).unwrap().into_mission().unwrap();
@@ -1300,7 +1420,7 @@ mod review_pr225 {
         let action = Action::new(
             ACTION_TYPE,
             Some("fs".into()),
-            json!({"server": "fs", "tool": tool, "arguments": {}}),
+            crate::gate::build_parameters("fs", &json!({"name": tool, "arguments": {}}), false),
         )
         .map_err(|e| format!("action: {e}"))?;
         let mission = policy

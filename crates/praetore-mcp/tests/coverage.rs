@@ -187,7 +187,11 @@ fn row<'a>(text: &'a str, tool: &str) -> Vec<&'a str> {
 fn init_writes_a_default_deny_policy_without_allow_all() {
     let (_temp, home) = init();
     let policy = policy_of(&home);
-    assert!(policy.rules.is_empty(), "{:?}", policy.rules);
+    assert_eq!(
+        policy.rules,
+        praetore_mcp::policy::detector_rules(),
+        "init writes the content detector rules and nothing else"
+    );
     assert!(
         !policy.rules.iter().any(praetore_mcp::policy::is_allow_all),
         "init wrote an allow-all rule"
@@ -206,7 +210,7 @@ fn init_prints_how_to_allow_a_tool() {
     let out = run(&["init", "--dir", home.to_str().unwrap()]);
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("no rules: default deny"), "{text}");
+    assert!(text.contains("no ALLOW rule: default deny"), "{text}");
     assert!(
         text.contains(&format!(
             "    {} policy allow --id ID --server NAME --tool NAME --dir {}\n",
@@ -573,7 +577,12 @@ fn policy_check_warns_about_allow_all_with_tool_denies() {
     write_legacy_policy(&home);
     let alone = stdout(&run(&["policy", "check", "--dir", dir]));
     assert!(!alone.contains("allow-all rule"), "{alone}");
-    assert!(alone.contains("0 warning(s)"), "{alone}");
+    // A home from before the content detectors: its only warning says so.
+    assert!(alone.contains("1 warning(s)"), "{alone}");
+    assert!(
+        alone.contains("warning: no content detector rule"),
+        "{alone}"
+    );
 
     legacy_with_tool_denies(&home);
     let check = run(&["policy", "check", "--dir", dir]);

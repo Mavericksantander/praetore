@@ -292,12 +292,16 @@ fn write_approver_pair(home: &Home, secret: &[u8; 32]) -> Result<(), String> {
     )
 }
 
-/// The policy `init` writes: no rules, so every `tools/call` is denied by
-/// default (in enforce mode; observe records DENY and forwards). Only `tools/call` is
+/// The policy `init` writes: one rule per content detector
+/// ([`crate::policy::detector_rules`]) and no ALLOW rule, so every
+/// `tools/call` is denied by default (in enforce mode; observe records DENY
+/// and forwards). Once a tool is allowed, a call whose arguments fire a
+/// detector is still denied or held for approval, because DENY and
+/// REQUIRE_APPROVAL take precedence over ALLOW. Only `tools/call` is
 /// evaluated, so `initialize`, `tools/list` and every other message reach
 /// the server without a rule and a client can start it and list its tools.
 pub fn default_policy() -> Policy {
-    Policy::new_v2(DEFAULT_POLICY_ID, 1, Vec::new())
+    Policy::new_v2(DEFAULT_POLICY_ID, 1, crate::policy::detector_rules())
         // G7: every MCP `tools/call` is a mission action. A tool named
         // `safety:...` is a safety action only if the policy declares it Safety.
         .with_mission_actions([ACTION_TYPE])

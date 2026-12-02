@@ -163,6 +163,7 @@ fn suggest_shows_a_table_writes_only_with_apply_and_wrap_follows_the_rules() {
         .unwrap()
         .iter()
         .map(|rule| rule["id"].as_str().unwrap())
+        .filter(|id| !id.starts_with("detect-"))
         .collect();
     assert_eq!(
         ids,
