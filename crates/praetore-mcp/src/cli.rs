@@ -44,7 +44,8 @@ Usage:
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
                          [--arg-prefix KEY=VALUE]... [--detect NAME]... [--any-tool]
-                         [--dir DIR]
+                         [--result] [--dir DIR]
+  praetore-mcp policy inspect-results [--dir DIR]
   praetore-mcp policy remove --id ID [--dir DIR]
 
   praetore-mcp <command> --help
@@ -429,11 +430,24 @@ const POLICY_HELP: &str = "Usage:
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
                          [--arg-prefix KEY=VALUE]... [--detect NAME]... [--any-tool]
-                         [--dir DIR]
+                         [--result] [--dir DIR]
+  praetore-mcp policy inspect-results [--dir DIR]
   praetore-mcp policy remove --id ID [--dir DIR]
+
+`policy inspect-results` turns response inspection on: it declares the
+action type mcp.tools/result and adds allow-tool-results and the
+detect-result-* DENY rules it lacks. From then on wrap evaluates the
+server's response to every forwarded call, journals a receipt for it and,
+in enforce, replaces a denied response with a tool error.
 
 Reads and edits DIR/policy.json. Every change is re-validated and a backup is
 written first. Running MCP clients must be restarted to load a change.
+--detect NAME: the rule matches only when that content detector fired
+(secret, credential_path, prompt_injection, exfiltration, piped_exec).
+--result: the rule decides on the server's response to a forwarded call
+instead of the call (deny or allow only; --arg-* is refused there). On a
+home that did not inspect responses, it also adds what `policy
+inspect-results` adds.
 --arg-path-prefix: `wrap` resolves the argument through the filesystem first;
 a value that does not resolve to itself (a symlink, `.`/`..`, a missing parent)
 or is ambiguous (case or Unicode normalization) matches every
@@ -1845,6 +1859,31 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
             println!("added {count} suggested rule(s)");
             0
         }
+        "inspect-results" => {
+            let parsed = parse(rest, &["--dir"], &[], false)?;
+            let home = parsed.home()?;
+            let _lock = PolicyLock::acquire(&home)?;
+            let (original, current) = read_policy(&home)?;
+            let missing: Vec<_> = policy::result_rules()
+                .into_iter()
+                .filter(|rule| !current.rules.iter().any(|r| r.id == rule.id))
+                .collect();
+            if missing.is_empty()
+                && current
+                    .action_classes
+                    .contains_key(crate::store::RESULT_ACTION_TYPE)
+            {
+                println!("server responses are already inspected; nothing to add");
+                return Ok(0);
+            }
+            let count = missing.len();
+            let updated = policy::add_rules_with_results(&current, missing)?;
+            save_policy(&home, &original, &updated)?;
+            println!(
+                "server responses are now inspected: added {count} rule(s) (allow-tool-results, detect-result-*)"
+            );
+            0
+        }
         "remove" => {
             let parsed = parse(rest, &["--dir", "--id"], &[], false)?;
             let id = parsed.value("--id").ok_or("policy remove needs --id")?;
@@ -1859,7 +1898,7 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
         effect_name => {
             let Some(effect) = policy::parse_effect(effect_name) else {
                 return Err(format!(
-                    "unknown policy subcommand {effect_name:?} (list, check, coverage, suggest, deny, require-approval, allow, remove)"
+                    "unknown policy subcommand {effect_name:?} (list, check, coverage, suggest, inspect-results, deny, require-approval, allow, remove)"
                 ));
             };
             let parsed = parse_multi(
@@ -1871,7 +1910,7 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
                     "--arg-prefix",
                     "--detect",
                 ],
-                &["--any-tool"],
+                &["--any-tool", "--result"],
                 false,
             )?;
             let mut conditions = Vec::new();
@@ -1894,6 +1933,11 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
                 conditions.push(policy::parse_arg(value, operator)?);
             }
             let spec = RuleSpec {
+                stage: if parsed.flag("--result") {
+                    policy::Stage::Result
+                } else {
+                    policy::Stage::Call
+                },
                 id: parsed
                     .value("--id")
                     .ok_or("policy rules need --id")?
@@ -1911,6 +1955,15 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
             let updated = policy::add_rule(&current, rule)?;
             save_policy(&home, &original, &updated)?;
             println!("added {effect_name} rule {:?}", spec.id);
+            if spec.stage == policy::Stage::Result
+                && !current
+                    .action_classes
+                    .contains_key(crate::store::RESULT_ACTION_TYPE)
+            {
+                println!(
+                    "server responses are now inspected: added allow-tool-results and the detect-result-* rules"
+                );
+            }
             if let Ok(saved) = praetore_core::Policy::from_json(&updated) {
                 let rule_tag = format!("rule {:?}:", spec.id);
                 let program = crate::commands::program();

@@ -3,7 +3,7 @@
 
 use crate::journal::{JournalError, VerifiedLine};
 use crate::shown::Show;
-use crate::store::{self, ACTION_TYPE, AUDIENCE, CAPABILITY, Home, LoadedHome};
+use crate::store::{self, ACTION_TYPE, AUDIENCE, CAPABILITY, Home, LoadedHome, RESULT_ACTION_TYPE};
 use crate::unparsed::{UNPARSED_LINE_ACTION_TYPE, UnparsedLine};
 use praetore_core::{
     Action, AgentIdentity, AgentKeyPair, Authority, AuthorizationRequest, ClassifiedAction,
@@ -192,6 +192,61 @@ pub trait Evaluator {
     /// ([`crate::unparsed`]). The caller decides what happens to the line
     /// from the mode alone; the verdict only reports the receipt.
     fn record_unparsed(&mut self, server: &str, line: &UnparsedLine) -> Result<Verdict, GateError>;
+    /// Evaluates and journals the server's response to a forwarded call.
+    /// `Ok(None)` when the policy does not declare [`RESULT_ACTION_TYPE`]:
+    /// responses are then relayed unread.
+    fn evaluate_result(
+        &mut self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Option<Verdict>, GateError>;
+}
+
+/// A `tools/call` request the proxy forwarded, kept until the server
+/// answers it so the answer can be evaluated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForwardedCall {
+    pub id: Value,
+    pub tool: Value,
+    /// The call's receipt. A call forwarded without one (a declared Safety
+    /// action, G7) is not governed, and neither is its response.
+    pub request_evidence: Uuid,
+}
+
+/// Builds the action parameters for a server response: `server`, `tool`,
+/// the call's evidence id, the response's digest and size, and every
+/// `detect.<name>` key computed over the whole response object (result or
+/// error, every key and string). The response itself is not kept inline.
+pub fn build_result_parameters(server: &str, call: &ForwardedCall, response: &Value) -> Value {
+    let bytes = serde_json::to_vec(response).unwrap_or_default();
+    let mut out = Map::new();
+    out.insert("server".into(), Value::String(server.to_owned()));
+    let tool_bytes = serde_json::to_vec(&call.tool).unwrap_or_default();
+    if tool_bytes.len() <= MAX_INLINE_TOOL_BYTES {
+        out.insert("tool".into(), call.tool.clone());
+    } else {
+        out.insert("tool_sha256".into(), Value::String(sha256_hex(&tool_bytes)));
+    }
+    out.insert(
+        "request_evidence_id".into(),
+        Value::String(call.request_evidence.to_string()),
+    );
+    out.insert(
+        "response_kind".into(),
+        Value::String(
+            if response.get("error").is_some() {
+                "error"
+            } else {
+                "result"
+            }
+            .into(),
+        ),
+    );
+    out.insert("response_sha256".into(), Value::String(sha256_hex(&bytes)));
+    out.insert("response_bytes".into(), json!(bytes.len()));
+    crate::detect::scan(response).write_into(&mut out);
+    Value::Object(out)
 }
 
 /// Builds the action parameters for a `tools/call`.
@@ -1213,6 +1268,44 @@ impl Gate {
         self.engine.evaluate(request).map_err(failed)
     }
 
+    /// Whether the policy declares [`RESULT_ACTION_TYPE`], so responses to
+    /// forwarded calls are evaluated.
+    pub fn inspects_results(&self) -> bool {
+        self.engine.policy().action_classes.get(RESULT_ACTION_TYPE)
+            == Some(&praetore_core::ActionClass::Mission)
+    }
+
+    /// The attested evidence for a server response, not journaled.
+    pub fn result_evidence(
+        &self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Evidence, GateError> {
+        let failed =
+            |e: praetore_core::PraetoreError| GateError::Failed(format!("{}: {e}", e.code()));
+        let action = Action::new(
+            RESULT_ACTION_TYPE,
+            Some(server.to_owned()),
+            build_result_parameters(server, call, response),
+        )
+        .map_err(failed)?
+        .with_capability(CAPABILITY);
+        let action = self
+            .engine
+            .policy()
+            .classify(action)
+            .and_then(ClassifiedAction::into_mission)
+            .map_err(failed)?;
+        let request = self.signed(
+            AuthorizationRequest::new(self.agent.clone(), self.authority.clone(), action)
+                .map_err(failed)?,
+            None,
+            None,
+        )?;
+        self.engine.evaluate(request).map_err(failed)
+    }
+
     /// The signed DENY receipt of an unparseable client line, not journaled.
     /// Its action type is never classified: the engine refuses it with the
     /// unclassified-action guard, whatever the rules say. A policy that
@@ -1307,6 +1400,20 @@ impl Evaluator for Gate {
         let evidence = self.unparsed_evidence(server, line)?;
         let journaled = self.journal.record(&evidence);
         Ok(verdict_from(&evidence, journaled))
+    }
+
+    fn evaluate_result(
+        &mut self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Option<Verdict>, GateError> {
+        if !self.inspects_results() {
+            return Ok(None);
+        }
+        let evidence = self.result_evidence(server, call, response)?;
+        let journaled = self.journal.record(&evidence);
+        Ok(Some(verdict_from(&evidence, journaled)))
     }
 
     fn evaluate(&mut self, server: &str, params: &Value) -> Result<Verdict, GateError> {

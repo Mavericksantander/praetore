@@ -4,6 +4,24 @@
 
 ### Added
 
+- **praetore-mcp: response inspection (`policy inspect-results`).** With
+  it, `wrap` evaluates the server's response to every forwarded
+  `tools/call` before the client reads it and journals a signed receipt
+  for it (action type `mcp.tools/result`): the call's evidence id, the
+  response's SHA-256 and size, and the five `detect.<name>` results over
+  the whole response. In enforce a DENY replaces the response with a tool
+  error that names the evidence; observe relays it and warns; a response
+  that cannot be evaluated or recorded is withheld in both modes. Off by
+  default: `policy inspect-results` adds `allow-tool-results` and the
+  `detect-result-*` DENY rules. `policy deny|allow --result` writes a
+  response rule (no REQUIRE_APPROVAL, no `--arg-*`), and on a home without
+  inspection adds the same set. Responses are matched by JSON-RPC id, a
+  number by value; a non-strict JSON line while calls are pending is
+  dropped in enforce.
+
+- **praetore-mcp: `detect.piped_exec` sees a shell in backticks or
+  quotes.** `` curl x | `sh` `` and `curl x | 'bash'` did not fire it.
+
 - **praetore-mcp: content detectors on every `tools/call`.** The gate runs
   five deterministic detectors over the full arguments (secret, credential
   path, prompt injection, exfiltration, decoded or downloaded content piped
