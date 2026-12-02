@@ -151,7 +151,12 @@ fn add_list_remove_with_backups() {
     assert_eq!(backups(&home), 1);
     let policy: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(home.join("policy.json")).unwrap()).unwrap();
-    let rule = &policy["rules"][0];
+    let rule = policy["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["id"] == "deny-rm")
+        .unwrap();
     assert_eq!(rule["required_capability"], "mcp:tools/call");
     assert_eq!(rule["parameter_conditions"][2]["expected"], true);
     assert_eq!(policy["version"], 2);
@@ -402,7 +407,7 @@ fn policy_check_exits_1_when_an_argument_key_contains_a_dot() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("INVALID"), "{stdout}");
-    assert!(stdout.contains("arguments.<a.b>"), "{stdout}");
+    assert!(stdout.contains("\"arguments.a.b\""), "{stdout}");
     assert!(
         stdout.contains("allow-dotted") && stdout.contains("nested"),
         "{stdout}"

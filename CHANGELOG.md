@@ -4,6 +4,24 @@
 
 ### Added
 
+- **praetore-mcp: content detectors on every `tools/call`.** The gate runs
+  five deterministic detectors over the full arguments (secret, credential
+  path, prompt injection, exfiltration, decoded or downloaded content piped
+  into a shell) and signs each result into the action as
+  `detect.<name>: true|false`, so every receipt records it. Detectors do
+  not decide: policy rules do. The policy `init` writes now has one rule
+  per detector (`detect-secret`, `detect-exfiltration` and
+  `detect-piped_exec` DENY; `detect-credential_path` and
+  `detect-prompt_injection` REQUIRE_APPROVAL), and because DENY and
+  REQUIRE_APPROVAL take precedence over ALLOW, an allowed tool whose
+  arguments fire one is still refused or held. Arguments past the inline
+  limit are scanned too. `policy deny|require-approval|allow --detect NAME`
+  writes a detector condition; enforce mode and `policy check` refuse a
+  `detect.*` condition that names no detector or is not `Exact` boolean.
+  `policy coverage` prints the detector rules once, or says a home has
+  none. Homes created before this change keep their policy: add the rules
+  with `policy deny --id ID --detect NAME`.
+
 - **praetore-mcp: `service install` keeps the dashboard running without a
   terminal (macOS).** `service install` writes a per-user launchd agent
   (`~/Library/LaunchAgents/praetore-mcp.dashboard.plist`) that runs this

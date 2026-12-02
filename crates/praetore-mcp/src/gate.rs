@@ -208,6 +208,10 @@ pub trait Evaluator {
 pub fn build_parameters(server: &str, params: &Value, digest_only: bool) -> Value {
     let tool = params.get("name").cloned().unwrap_or(Value::Null);
     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+    // Detectors read the full arguments in both forms: the digest form
+    // still carries every `detect.<name>` key, so oversized arguments are
+    // scanned like any other.
+    let findings = crate::detect::scan(&arguments);
     let mut out = Map::new();
     out.insert("server".into(), Value::String(server.to_owned()));
 
@@ -235,6 +239,7 @@ pub fn build_parameters(server: &str, params: &Value, digest_only: bool) -> Valu
         out.insert("arguments_bytes".into(), json!(argument_bytes.len()));
         out.insert("arguments_omitted".into(), Value::Bool(true));
     }
+    findings.write_into(&mut out);
     Value::Object(out)
 }
 
@@ -1064,16 +1069,9 @@ impl Gate {
             ..
         } = store::load(home)?;
         if mode == Mode::Enforce {
-            let dotted = crate::policy::literal_dotted_argument_rules(&policy);
-            if !dotted.is_empty() {
-                let listed = dotted
-                    .iter()
-                    .map(|(id, key)| format!("rule {id:?} condition {key:?}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                return Err(format!(
-                    "refusing to load policy: {listed} matches a literal top-level argument key (nested fields are not supported)"
-                ));
+            let refusals = crate::policy::enforce_refusals(&policy);
+            if !refusals.is_empty() {
+                return Err(format!("refusing to load policy: {}", refusals.join("; ")));
             }
         }
         let policy_digest = policy.digest().map_err(|e| format!("policy digest: {e}"))?;
