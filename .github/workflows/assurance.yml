@@ -312,8 +312,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - run: cargo install cargo-audit --version 0.22.2 --locked
-      - run: cargo audit
-      - run: cargo audit --file fuzz/Cargo.lock
+      - name: Audit every tracked Cargo.lock
+        run: |
+          set -euo pipefail
+          locks="$(git ls-files '*Cargo.lock')"
+          test -n "$locks" || { echo "no tracked Cargo.lock found; the audit would check nothing" >&2; exit 1; }
+          status=0
+          for lock in $locks; do
+            echo "::group::cargo audit --file $lock"
+            cargo audit --file "$lock" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   fuzz-smoke:
     name: Fuzz smoke
