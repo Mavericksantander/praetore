@@ -310,6 +310,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      # Reads only the lockfile: nothing is installed and no script runs.
+      - name: Audit every tracked package-lock.json
+        run: |
+          set -euo pipefail
+          locks="$(git ls-files '*package-lock.json')"
+          test -n "$locks" || { echo "no tracked package-lock.json found; the audit would check nothing" >&2; exit 1; }
+          status=0
+          for lock in $locks; do
+            dir="$(dirname "$lock")"
+            echo "::group::npm audit --package-lock-only --prefix $dir"
+            npm audit --audit-level=low --package-lock-only --ignore-scripts --prefix "$dir" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - run: cargo install cargo-audit --version 0.22.2 --locked
       - run: cargo audit
