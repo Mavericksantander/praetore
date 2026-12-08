@@ -4,6 +4,7 @@
 [![Rust](https://img.shields.io/badge/Rust-core-000000?logo=rust)](https://www.rust-lang.org/)
 [![Python](https://img.shields.io/badge/Python-bindings-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-replay%20adapter-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![M8ven Score](https://m8ven.ai/badge/mcp/mavericksantander-praetore-cerobx?v=034ab20dcc67a3e1577c0a8f894c8f61)](https://m8ven.ai/mcp/mavericksantander-praetore-cerobx?s=readme)
 
 **Deterministic authorization and governance primitives for AI-enabled
 systems.**
