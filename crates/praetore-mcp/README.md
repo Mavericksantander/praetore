@@ -75,14 +75,17 @@ crates/praetore-mcp`, or `cargo build --release -p praetore-mcp`.
 
 The `Assurance gates` workflow builds `praetore-mcp` with `--release
 --locked` for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and
-`x86_64-apple-darwin` (cross-built on Apple silicon). The build job packages
-`praetore-mcp-<version>-<target>.tar.gz` (the binary, `LICENSE`, `NOTICE`),
-writes its `.sha256` and uploads both as workflow artifacts; it installs no
-Node tooling. A separate smoke job downloads that archive, checks the
-`.sha256`, installs `@modelcontextprotocol/server-filesystem@2.3.0` with
-`npm ci` from `scripts/mcp-smoke/package-lock.json` and runs
-`scripts/mcp-smoke.py`: one allowed `read_text_file` and one denied
-`write_file`, then `verify`. `Release checksums` waits for both jobs, then
+`x86_64-apple-darwin` (cross-built on Apple silicon). Each archive
+`praetore-mcp-<version>-<target>.tar.gz` (the binary, `LICENSE`, `NOTICE`)
+and its `.sha256` are uploaded as workflow artifacts before any Node tooling
+runs. The smoke then checks the `.sha256`, installs
+`@modelcontextprotocol/server-filesystem@2.3.0` with `npm ci` from
+`scripts/mcp-smoke/package-lock.json` and runs `scripts/mcp-smoke.py`: one
+allowed `read_text_file` and one denied `write_file`, then `verify`. On
+Linux the build and the smoke are separate jobs. On macOS both targets, and
+`praetore-verify`, are built and tested in one job, because hosted macOS
+runners are scarce (`scripts/check-macos-runners.sh` allows one macOS
+runner and checks the upload order). `Release checksums` waits for them, then
 re-checks the archives and writes one `SHA256SUMS` covering the three archives and
 `praetore-verify` (`scripts/release-checksums.sh`); on a `v*` tag it is kept
 as the `release-assets-<tag>` artifact.
