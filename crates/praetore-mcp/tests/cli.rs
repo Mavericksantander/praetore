@@ -183,3 +183,18 @@ fn init_output_says_what_observe_mode_still_refuses() {
     );
     assert!(!text.contains("never blocks"), "{text}");
 }
+
+/// `verify` on a home that was never created says so and names `init`,
+/// instead of naming the first file it could not read.
+#[test]
+fn verify_on_a_home_that_does_not_exist_says_to_run_init() {
+    let out = run(&["verify"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "/nonexistent/praetore-mcp-cli-test does not exist: this home is not initialized; run `"
+        ) && stderr.contains(" init --dir /nonexistent/praetore-mcp-cli-test`"),
+        "{stderr}"
+    );
+}

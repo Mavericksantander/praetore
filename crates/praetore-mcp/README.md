@@ -135,6 +135,49 @@ npm ci --ignore-scripts --prefix scripts/mcp-smoke
 python3 -I scripts/mcp-smoke.py target/release/praetore-mcp
 ```
 
+## Quickstart: Claude Code, from nothing to verified receipts
+
+Five commands. Run them in a project directory that has a `README.md` and a
+`.env`. The first one needs Rust (see Install); `install --add` is not in the
+v0.3.6 release binaries.
+
+<!-- quickstart:claude-code:begin -->
+```sh
+cargo install --git https://github.com/Mavericksantander/praetore praetore-mcp --locked
+praetore-mcp init
+praetore-mcp install --client claude-code --mode enforce --yes --add filesystem -- npx -y @modelcontextprotocol/server-filesystem@2.3.0 "$PWD"
+praetore-mcp policy allow --id allow-readme --server filesystem --tool read_text_file --arg-path-prefix "path=$PWD/README.md"
+# Start Claude Code in this directory. Ask it to read README.md with the
+# filesystem server, then to read .env with the same server.
+praetore-mcp verify
+```
+<!-- quickstart:claude-code:end -->
+
+What each command does:
+
+1. Builds and installs the binary.
+2. Creates the home (`~/.praetore/mcp`): LOCAL/DEV keys and a policy with no
+   ALLOW rule, so in enforce every `tools/call` is denied until a rule
+   allows it.
+3. Adds the filesystem server to Claude Code's user scope (`~/.claude.json`,
+   created when missing), already behind `praetore-mcp wrap` in enforce
+   mode. The server needs Node (`npx`).
+4. Allows one thing: `read_text_file` on this directory's `README.md`.
+5. Checks both receipts: the read of `README.md` (ALLOW, forwarded) and the
+   read of `.env` (DENY by default, not forwarded; Claude Code gets
+   `Denied by PRÆTORE`).
+
+`verify` prints `UNANCHORED 2 receipts: 2 verified, 0 failed` and exits 3,
+not 0: every check passed, but nothing outside this machine says the journal
+was not rewritten or cut. Keep the head it prints somewhere this machine
+cannot write and pass it the next time (see `praetore-mcp verify --help`).
+
+`crates/praetore-mcp/tests/quickstart.rs` reads the commands from the block
+above and runs them from an empty `HOME`. In the test, `cargo install`
+copies the binary built from this checkout, `npx` starts a test server, and
+the test sends the two calls that Claude Code would send, through the
+command `install` wrote to `~/.claude.json`.
+
 ## 5-minute quickstart
 
 ```sh
@@ -721,13 +764,15 @@ the server are never changed. Consequences:
 * Write rules and arguments with resolved paths. On macOS `/tmp` and `/var`
   are symlinks to `/private/tmp` and `/private/var`, so `/tmp/x` is refused by
   a restrictive rule on that key and never allowed by an ALLOW rule.
-  `policy deny|allow|require-approval` and `policy check` warn when a rule's
-  prefix exists and resolves to another path (a DENY rule on `/tmp/secret`
-  refuses `/private/tmp/secret/x` only as `ambiguous`, and an ALLOW rule
-  never matches it), and when it is `/System`, `/System/Volumes`, or at or
-  under `/System/Volumes/Data` (it is, or contains, a firmlink target, so
-  arguments in the usual spelling such as `/Users/...` are `ambiguous`
-  against it).
+  `policy deny|allow|require-approval` write a prefix that exists and
+  resolves to another path as the resolved path, and print a note that says
+  so (`--arg-path-prefix path=/tmp/secret` writes `/private/tmp/secret`).
+  `policy check` warns about such a prefix in a policy edited by hand (a
+  DENY rule on `/tmp/secret` refuses `/private/tmp/secret/x` only as
+  `ambiguous`, and an ALLOW rule never matches it). Both warn when a prefix
+  is `/System`, `/System/Volumes`, or at or under `/System/Volumes/Data`
+  (it is, or contains, a firmlink target, so arguments in the usual
+  spelling such as `/Users/...` are `ambiguous` against it).
 * Case and Unicode normalization. For an existing entry `realpath` returns
   the stored spelling, so on APFS `/x/SECRET/f` (stored `secret`) or an NFD
   `cafe\u{301}` (stored NFC `café`) is `differs`. A name that does not exist
