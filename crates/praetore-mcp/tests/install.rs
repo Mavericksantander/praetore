@@ -958,6 +958,19 @@ fn claude_code_add_never_replaces_a_server_that_runs_something_else() {
     assert_eq!(fs::read_to_string(&claude_json).unwrap(), CC_USER);
     assert!(backups(&temp.path().join("user")).is_empty());
 
+    // Claude Code connects to `sentry` by its url and would never run a
+    // command there, so a command for that name is a conflict as well.
+    let with_command = CC_USER.replace(
+        "\"url\": \"https://mcp.sentry.dev/mcp\"",
+        "\"url\": \"https://mcp.sentry.dev/mcp\", \"command\": \"npx\", \"args\": [\"s\"]",
+    );
+    assert_ne!(with_command, CC_USER);
+    fs::write(&claude_json, &with_command).unwrap();
+    let out = cc_add(&home, &claude_json, "sentry", &["npx", "s"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read_to_string(&claude_json).unwrap(), with_command);
+    fs::write(&claude_json, CC_USER).unwrap();
+
     // The command it already runs is not a conflict: it is wrapped as usual.
     let out = cc_add(
         &home,
