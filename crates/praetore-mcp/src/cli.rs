@@ -24,6 +24,7 @@ Usage:
                          -- <command> [args...]
   praetore-mcp install   [--client claude-desktop|cursor|vscode|claude-code] [--config FILE]
                          [--dir DIR] [--mode observe|enforce] [--dry-run] [--yes]
+                         [--add NAME -- <command> [args...]]
   praetore-mcp uninstall [--client claude-desktop|cursor|vscode|claude-code] [--config FILE]
                          [--dry-run] [--yes]
   praetore-mcp doctor    [--dir DIR] [--client claude-code] [--project PATH]
@@ -154,6 +155,7 @@ terminates by that signal (no exit code).";
 
 const INSTALL_HELP: &str = "Usage: praetore-mcp install [--client claude-desktop|cursor|vscode|claude-code] [--config FILE]
                             [--dir DIR] [--mode observe|enforce] [--dry-run] [--yes]
+                            [--add NAME -- <command> [args...]]
 
 Rewrites the stdio servers of an MCP client config so they run through
 `praetore-mcp wrap`. A timestamped backup is written next to each file first.
@@ -175,6 +177,14 @@ CLAUDE_CONFIG_DIR is ignored.
   --mode MODE    mode passed to `wrap` (default observe)
   --dry-run      show the changes, write nothing
   --yes          do not ask for confirmation
+  --add NAME -- <command> [args...]
+                 add the stdio server <command> as NAME, already wrapped, to
+                 user scope (~/.claude.json, or --config FILE), then wrap the
+                 other servers as usual. Needs --client claude-code. A NAME
+                 that already runs this exact command is left as it is; a
+                 NAME that runs anything else is refused (exit 1) and the
+                 file is not modified. `uninstall` leaves the server in
+                 place, unwrapped.
 
 Exit code: 0 on success or nothing to do, 1 if a config could not be read,
 parsed or written, or was not confirmed, 2 on a usage error.";
@@ -452,8 +462,9 @@ inspect-results` adds.
 a value that does not resolve to itself (a symlink, `.`/`..`, a missing parent)
 or is ambiguous (case or Unicode normalization) matches every
 DENY/REQUIRE_APPROVAL path rule on that key and no ALLOW path rule.
-`policy deny|require-approval|allow` and `policy check` resolve each prefix
-and warn when it resolves to another path: write resolved prefixes.
+`policy deny|require-approval|allow` write a prefix that exists and resolves
+to another path as the resolved path, and say so. `policy check` warns about
+such a prefix in a policy edited by hand.
 
 `policy coverage` starts the MCP server given after `--`, sends initialize
 and tools/list (no tools/call), closes it, and prints for each tool what the
@@ -808,9 +819,9 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
     let with_value: &[&str] = if uninstall {
         &["--client", "--config"]
     } else {
-        &["--client", "--config", "--dir", "--mode"]
+        &["--client", "--config", "--dir", "--mode", "--add"]
     };
-    let parsed = parse(args, with_value, &["--dry-run", "--yes"], false)?;
+    let parsed = parse(args, with_value, &["--dry-run", "--yes"], !uninstall)?;
     let dry_run = parsed.flag("--dry-run");
     let client = parsed
         .value("--client")
@@ -818,6 +829,26 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
             Client::parse(c).ok_or_else(|| format!("unknown client {c:?} ({})", Client::NAMES))
         })
         .transpose()?;
+    let add = match (parsed.value("--add"), parsed.rest.split_first()) {
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err("`-- <command>` needs --add NAME: the name of the server to add".into());
+        }
+        (Some(_), None) => return Err("--add NAME needs `-- <command> [args...]`".into()),
+        (Some(_), Some(_)) if client != Some(Client::ClaudeCode) => {
+            return Err("--add needs --client claude-code".into());
+        }
+        (Some(name), Some(_)) if !valid_server_name(name) => {
+            return Err(format!(
+                "invalid server name {name:?} (1-128 printable characters, not starting with '-')"
+            ));
+        }
+        (Some(name), Some((command, command_args))) => Some(install::NewServer {
+            name: name.to_owned(),
+            command: command.clone(),
+            args: command_args.to_vec(),
+        }),
+    };
 
     // `install --client claude-code` creates `~/.claude.json` when it is
     // missing, so the `mcpServers` key exists. Only with that explicit
@@ -886,6 +917,11 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
         })
     };
 
+    // The server of `--add` goes to one file: --config, or user scope.
+    let add_path = parsed
+        .value("--config")
+        .map(PathBuf::from)
+        .or(creatable.clone());
     let mut code = 0;
     let mut not_governed = 0usize;
     for (client, path) in targets {
@@ -915,10 +951,26 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
                 continue;
             }
         };
+        let added = match &add {
+            Some(server) if add_path.as_ref() == Some(&path) => {
+                match install::add_server(&mut doc, client, server) {
+                    Ok(change) => change,
+                    Err(error) => {
+                        eprintln!("praetore-mcp: {}: {error}; file NOT modified", path.shown());
+                        code = 1;
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
         let mut changes = match &wrap_target {
             Some(target) => install::wrap_config(&mut doc, client, target),
             None => install::unwrap_config(&mut doc, client),
         };
+        if let Some(added) = added {
+            changes.insert(0, added);
+        }
         if wrap_target.is_some()
             && client == Client::ClaudeCode
             && let Some(created) = install::ensure_servers_key(&mut doc, client)
@@ -1178,6 +1230,13 @@ fn cmd_verify(args: &[String]) -> Result<i32, String> {
         false,
     )?;
     let home = parsed.home()?;
+    if !home.root.exists() {
+        return Err(format!(
+            "{} does not exist: this home is not initialized; run `{}`",
+            home.root.shown(),
+            crate::commands::command("init", &home.root)
+        ));
+    }
     crate::keypath::check_home_keys(&home)?;
     let report = receipts::verify_journal_with(
         &home,
@@ -1930,7 +1989,13 @@ pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
                     "--arg-path-prefix" => ArgOperator::PathPrefix,
                     _ => ArgOperator::Prefix,
                 };
-                conditions.push(policy::parse_arg(value, operator)?);
+                let mut condition = policy::parse_arg(value, operator)?;
+                if let Some((given, resolved)) = policy::resolve_prefix(&mut condition) {
+                    println!(
+                        "note: path prefix {given:?} goes through a symlink and resolves to {resolved:?}; the rule is written with {resolved:?}, the spelling `wrap` compares arguments with"
+                    );
+                }
+                conditions.push(condition);
             }
             let spec = RuleSpec {
                 stage: if parsed.flag("--result") {

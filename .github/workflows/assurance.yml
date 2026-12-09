@@ -172,6 +172,14 @@ jobs:
           output="$(cargo test --locked -p praetore-mcp --test journal_verified_line -- --nocapture 2>&1)" || { echo "$output"; exit 1; }
           echo "$output"
           grep -q "test result: ok\. 4 passed" <<<"$output" || { echo "::error::expected the 4 tests of tests/journal_verified_line.rs to run and pass"; exit 1; }
+      # Reads the commands from crates/praetore-mcp/README.md. The count is
+      # pinned: a renamed, removed or ignored test fails the step.
+      - name: Claude Code quickstart of the README runs as written (output shown)
+        run: |
+          set -euo pipefail
+          output="$(cargo test --locked -p praetore-mcp --test quickstart -- --nocapture 2>&1)" || { echo "$output"; exit 1; }
+          echo "$output"
+          grep -q "test result: ok\. 2 passed" <<<"$output" || { echo "::error::expected the 2 tests of tests/quickstart.rs to run and pass"; exit 1; }
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # A new Expiry::at() call without #[expect] must fail clippy in this
       # job's environment. tests/lint_guard.rs reads sources and config

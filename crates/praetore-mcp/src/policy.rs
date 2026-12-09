@@ -96,6 +96,25 @@ pub fn parse_arg(spec: &str, operator: ArgOperator) -> Result<ArgCondition, Stri
     })
 }
 
+/// Rewrites a `PathPrefix` condition whose prefix exists and resolves to
+/// another path (a symlink on the way, as `/tmp` on macOS) to the resolved
+/// path, and returns `(given, resolved)`. `wrap` compares resolved
+/// arguments with the prefix byte for byte, so a rule that kept the given
+/// spelling would never match as ALLOW ([`lint`] warns about one written
+/// by hand).
+pub fn resolve_prefix(condition: &mut ArgCondition) -> Option<(String, String)> {
+    if condition.operator != ArgOperator::PathPrefix {
+        return None;
+    }
+    let given = condition.value.as_str()?.to_owned();
+    let (crate::gate::PathCheck::Differs, Some(resolved)) = crate::gate::resolve_path(&given)
+    else {
+        return None;
+    };
+    condition.value = Value::String(resolved.clone());
+    Some((given, resolved))
+}
+
 pub fn parse_effect(name: &str) -> Option<PolicyEffect> {
     match name {
         "deny" => Some(PolicyEffect::Deny),
