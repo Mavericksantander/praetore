@@ -82,6 +82,22 @@
   nothing is written; with it the rules are added as one change, after a
   confirmation, named `suggested-SERVER-TOOL`.
 
+### Changed
+
+- **praetore-mcp dashboard: the home shows what needs a person first, on a
+  light page.** The calls waiting for approval are now at the top of the
+  home, each with its `approve` and `reject` commands, and the count of
+  them is on the Home link. Under them are four cards (allowed, blocked,
+  pending, receipts verified with verify's level) and the eight newest
+  decisions as a list; the agent id, server and mode moved to the foot.
+  The Live view keeps the drawing and the full list and no longer repeats
+  the pending calls; old `#/approvals` links land on the home. The page
+  has one light scheme: grey canvas, white cards, green for ALLOW, red for
+  DENY, orange for what waits, blue for links and buttons. The
+  accessibility test now holds the page to that scheme and checks the link
+  color too at 4.5:1. The dashboard is still read-only: no request other
+  than GET is answered.
+
 ### Fixed
 
 - **praetore-mcp: `policy deny|require-approval|allow --arg-path-prefix`

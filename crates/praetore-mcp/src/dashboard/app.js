@@ -36,7 +36,7 @@ const I18N = {
     sub_live: "Cada llamada a una herramienta, al momento en que se decide",
     sub_chain: "Los recibos en orden, unidos por su enlace hash",
     m_visual: "Visual", m_list: "Lista", m_diagram: "Diagrama",
-    h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verify: "verify",
+    h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verified: "Recibos verificados", h_recent: "Últimas decisiones",
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendientes", h_pending_sub: "aviso sin firma",
     h_deny_sub: (n) => `+ ${n} denegadas en observe, no bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "verify no pudo correr",
@@ -64,7 +64,7 @@ const I18N = {
     nav_operation: "Operación", nav_info: "Información",
     sub_operation: "Lo que tu agente está haciendo, en tiempo real",
     sub_info: "Registro, reglas y verificación de todo lo que hizo tu agente",
-    sec_decide: "Por decidir", decide_none: "Nada por decidir.",
+    decide_none: "Nada por decidir.",
     sec_live: "En vivo", see_log: "Ver registro completo →",
     it_log: "Registro", it_approvals: "Aprobaciones", it_policy: "Reglas", it_integrity: "Verificación", it_stats: "Estadísticas",
     tech_details: "Datos técnicos", home_dir: "Carpeta de datos",
@@ -211,7 +211,7 @@ const I18N = {
     sub_live: "Each tool call, as it is decided",
     sub_chain: "The receipts in order, joined by their hash link",
     m_visual: "Visual", m_list: "List", m_diagram: "Diagram",
-    h_agent: "Agent", h_server: "Server", h_mode: "Mode", h_verify: "verify",
+    h_agent: "Agent", h_server: "Server", h_mode: "Mode", h_verified: "Receipts verified", h_recent: "Latest decisions",
     h_allow: "Allowed", h_deny: "Blocked", h_pending: "Pending", h_pending_sub: "notice not signed",
     h_deny_sub: (n) => `+ ${n} denied in observe, not blocked`,
     h_verify_ok: (n) => `OK · ${n} receipts verified`, h_verify_err: "verify could not run",
@@ -239,7 +239,7 @@ const I18N = {
     nav_operation: "Operation", nav_info: "Information",
     sub_operation: "What your agent is doing, in real time",
     sub_info: "Log, rules and verification of everything your agent did",
-    sec_decide: "To decide", decide_none: "Nothing to decide.",
+    decide_none: "Nothing to decide.",
     sec_live: "Live", see_log: "See the full log →",
     it_log: "Log", it_approvals: "Approvals", it_policy: "Rules", it_integrity: "Verification", it_stats: "Statistics",
     tech_details: "Technical data", home_dir: "Data folder",
@@ -386,7 +386,7 @@ const I18N = {
     sub_live: "Cada chamada a uma ferramenta, no momento em que é decidida",
     sub_chain: "Os recibos em ordem, unidos pelo seu link hash",
     m_visual: "Visual", m_list: "Lista", m_diagram: "Diagrama",
-    h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verify: "verify",
+    h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verified: "Recibos verificados", h_recent: "Últimas decisões",
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendentes", h_pending_sub: "aviso sem assinatura",
     h_deny_sub: (n) => `+ ${n} negadas em observe, não bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "o verify não pôde rodar",
@@ -414,7 +414,7 @@ const I18N = {
     nav_operation: "Operação", nav_info: "Informação",
     sub_operation: "O que seu agente está fazendo, em tempo real",
     sub_info: "Registro, regras e verificação de tudo o que seu agente fez",
-    sec_decide: "Para decidir", decide_none: "Nada para decidir.",
+    decide_none: "Nada para decidir.",
     sec_live: "Ao vivo", see_log: "Ver registro completo →",
     it_log: "Registro", it_approvals: "Aprovações", it_policy: "Regras", it_integrity: "Verificação", it_stats: "Estatísticas",
     tech_details: "Dados técnicos", home_dir: "Pasta de dados",
@@ -903,6 +903,7 @@ function go(name) {
 // the journal or verify does not record.
 
 const LIVE_ROWS = 8;
+const HOME_ROWS = 8;
 const LIVE_MODE_KEY = "praetore-mcp-dashboard-live-mode";
 const CHAIN_KEY = "praetore-mcp-dashboard-chain-mode";
 const motionQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -1080,20 +1081,31 @@ function renderHome() {
   else if (level === "UNANCHORED") verifyLine = el("span", { class: "warn-text" }, t("h_verify_unanchored", v.verified));
   else if (level === "FAIL") verifyLine = el("span", { class: "bad-text mono" }, v.failures[0] || t("verify_chip_fail", v.failed));
   else verifyLine = el("span", { class: "bad-text" }, `${t("h_verify_err")}: `, el("span", { class: "mono" }, String(v.error)));
-  const ident = el("dl", { class: "home-ident" },
-    el("div", {}, el("dt", {}, t("h_agent")), el("dd", { class: "mono" }, latest ? latest.signatures.agent.agent_id : "-")),
+  const home = el("div", { class: "home" });
+  // What waits for a person comes first: it is the only thing here that
+  // asks for an action.
+  const active = pending();
+  if (active.length > 0) {
+    const decide = el("section", { class: "home-decide" }, el("h2", { class: "eyebrow" }, t("sec_decide_n", active.length)));
+    for (const p of active) decide.append(approvalCard(p));
+    home.append(decide);
+  }
+  home.append(el("dl", { class: "home-numbers" },
+    stat(t("h_allow"), "var(--allow)", String(s.allow)),
+    stat(t("h_deny"), "var(--deny)", String(s.blocked), s.deny_not_applied > 0 ? t("h_deny_sub", s.deny_not_applied) : null),
+    stat(t("h_pending"), "var(--ask)", String(active.length), active.length > 0 ? t("h_pending_sub") : t("decide_none")),
+    stat(t("h_verified"), null, Number.isInteger(v.verified) ? String(v.verified) : "-",
+      el("a", { href: "#/info/integrity" }, verifyLine))));
+  home.append(el("section", { class: "home-recent" },
+    el("h2", { class: "eyebrow" }, t("h_recent")),
+    s.total === 0 ? el("p", { class: "home-empty" }, noReceiptsText()) : feedList(HOME_ROWS),
+    el("p", { class: "home-links" }, el("a", { href: "#/live" }, t("h_to_live")), el("a", { href: "#/chain" }, t("h_to_chain")))));
+  home.append(el("dl", { class: "home-ident" },
     el("div", {}, el("dt", {}, t("h_server")), el("dd", {}, servers.length ? servers.join(", ") : "-",
       servers.length ? el("small", { class: "note" }, t("h_server_note")) : null)),
     el("div", {}, el("dt", {}, t("h_mode")), el("dd", {}, modeText())),
-    el("div", {}, el("dt", {}, t("h_verify")), el("dd", {}, verifyLine)));
-  const numbers = el("dl", { class: "home-numbers" },
-    stat(t("h_allow"), "var(--allow)", String(s.allow)),
-    stat(t("h_deny"), "var(--deny)", String(s.blocked), s.deny_not_applied > 0 ? t("h_deny_sub", s.deny_not_applied) : null),
-    stat(t("h_pending"), "var(--ask)", String(pending().length), t("h_pending_sub")));
-  root.append(el("div", { class: "home" },
-    ident, numbers,
-    s.total === 0 ? el("p", { class: "home-empty" }, noReceiptsText()) : null,
-    el("p", { class: "home-links" }, el("a", { href: "#/live" }, t("h_to_live")), el("a", { href: "#/chain" }, t("h_to_chain")))));
+    el("div", {}, el("dt", {}, t("h_agent")), el("dd", { class: "mono" }, latest ? latest.signatures.agent.agent_id : "-"))));
+  root.append(home);
 }
 
 // ---------- live (HUD) ----------
@@ -1342,10 +1354,12 @@ function hudTime(r) {
   return el("time", {}, localText(at), el("small", {}, utcText(at)), note ? el("small", { class: "muted" }, note) : null);
 }
 
-function hudList() {
+// The newest readable receipts as rows of text, at most `limit` of them.
+function feedList(limit) {
   const list = el("ul", { class: "feed" });
   for (const r of state.recent) {
     if (r.parse_error) continue;
+    if (list.children.length >= limit) break;
     const target = targetOf(r.arguments);
     const waiting = isWaiting(r);
     const cut = breakReason(r);
@@ -1397,20 +1411,11 @@ function renderLive() {
   canvas.hidden = liveMode !== "visual";
   list.hidden = liveMode !== "list";
   canvas.setAttribute("aria-label", t("l_label", hud.rows.length, state.summary.total));
-  if (liveMode === "list") list.replaceChildren(hudList());
+  if (liveMode === "list") list.replaceChildren(feedList(Infinity));
   else startHud();
   const more = document.getElementById("live-more");
   const older = state.summary.total - hud.rows.length;
   more.replaceChildren(older > 0 && liveMode === "visual" ? el("a", { href: "#/chain" }, t("l_more", older)) : "");
-
-  const root = document.getElementById("live-rest");
-  root.replaceChildren();
-  const active = pending();
-  const decide = el("section", { class: "op-section" },
-    el("h2", { class: "eyebrow" }, active.length ? t("sec_decide_n", active.length) : t("sec_decide")));
-  if (active.length === 0) decide.append(el("p", { class: "calm" }, t("decide_none")));
-  for (const p of active) decide.append(approvalCard(p));
-  root.append(decide);
 }
 
 // ---------- chain (flow diagram) ----------
@@ -2425,7 +2430,7 @@ function announce(next) {
     const added = Math.max(0, next.summary.total - state.summary.total);
     let newPending = 0;
     for (const id of pendingIds) if (!knownPending.has(id)) newPending += 1;
-    if (newPending > 0) toast(t("toast_pending"), "warn", () => go("live"));
+    if (newPending > 0) toast(t("toast_pending"), "warn", () => go("home"));
     else if (added > 0) toast(t("toast_new", added), "", () => go("live"));
   }
   knownIds = ids;
@@ -2489,7 +2494,7 @@ async function openEvidence(id) {
 // #/home, #/live, #/chain, #/info/<tab>; #e=<evidence_id> opens that
 // receipt. Older links (#/operation, #/activity, #/info/log...) still land.
 const LEGACY = {
-  operation: ["home"], overview: ["home"], approvals: ["live"], activity: ["chain"],
+  operation: ["home"], overview: ["home"], approvals: ["home"], activity: ["chain"],
   policy: ["info", "policy"], integrity: ["info", "integrity"],
 };
 function routeFromHash() {
@@ -2525,7 +2530,7 @@ function tick() {
   for (const node of document.querySelectorAll(".countdown[data-expires]")) {
     const left = Math.floor((new Date(node.getAttribute("data-expires")).getTime() - Date.now()) / 1000);
     if (Number.isNaN(left)) continue;
-    if (left <= 0) { fingerprint = null; if (state) renderLive(); return; }
+    if (left <= 0) { fingerprint = null; if (state) renderHome(); return; }
     node.textContent = t("expires_in", Math.floor(left / 60), left % 60);
   }
   for (const node of document.querySelectorAll(".countdown-fill[data-expires]")) {
