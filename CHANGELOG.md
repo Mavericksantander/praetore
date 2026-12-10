@@ -4,6 +4,22 @@
 
 ### Added
 
+- **praetore-mcp: `install --client claude-code --add NAME -- <command>`
+  adds a server already wrapped.** It writes the stdio server to user scope
+  (`~/.claude.json`, or `--config FILE`) behind `wrap`, then wraps the other
+  servers as before, so a machine with no MCP server configured needs no
+  other tool to get a governed one. A NAME that already runs that exact
+  command is left as it is; a NAME that runs anything else is refused with
+  exit 1 and the file is not modified.
+
+- **praetore-mcp: a Claude Code quickstart that a test runs as written.**
+  The README of `praetore-mcp` has five commands from nothing to two
+  verified receipts (one ALLOW, one DENY in enforce). `tests/quickstart.rs`
+  reads the commands from the README and runs them from an empty `HOME`; it
+  fails if the README needs more than five commands, if a receipt is
+  missing, if the forbidden call reaches the server or if `verify` does not
+  verify both receipts.
+
 - **praetore-mcp: response inspection (`policy inspect-results`).** With
   it, `wrap` evaluates the server's response to every forwarded
   `tools/call` before the client reads it and journals a signed receipt
@@ -67,6 +83,18 @@
   confirmation, named `suggested-SERVER-TOOL`.
 
 ### Fixed
+
+- **praetore-mcp: `policy deny|require-approval|allow --arg-path-prefix`
+  writes the resolved path.** A prefix that exists and goes through a
+  symlink (`/tmp/x` on macOS) was written as given, with a warning that
+  asked to remove the rule and add it again: as written, an ALLOW rule never
+  matched. The command now writes the path the prefix resolves to and
+  prints a note. `policy check` still warns about such a prefix in a policy
+  edited by hand.
+
+- **praetore-mcp: `verify` on a home that does not exist says so.** It
+  printed `cannot read .../attester-public-key.hex`; it now says the home is
+  not initialized and prints the `init` command. Exit code 2, as before.
 
 - **praetore-mcp dashboard: a DENY that observe forwarded is no longer
   shown as blocked.** The home counted every DENY receipt under "Blocked"
