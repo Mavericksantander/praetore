@@ -1629,13 +1629,13 @@ fn page_meets_basic_accessibility() {
     assert!(!css.contains("outline: none"), "app.css hides a focus ring");
     assert!(css.contains("tr[tabindex]:focus-visible"));
 
-    // One dark scheme; text colors reach 4.5:1 on both backgrounds.
+    // One light scheme; text colors reach 4.5:1 on both backgrounds.
     let tokens = color_tokens(css, ":root {");
-    assert!(luminance(&tokens["--paper"]) < 0.01, "the page is dark");
+    assert!(luminance(&tokens["--paper"]) > 0.9, "the page is light");
     assert!(!css.contains("prefers-color-scheme"), "one scheme only");
-    for (scheme, tokens) in [("dark", tokens)] {
+    for (scheme, tokens) in [("light", tokens)] {
         for fg in [
-            "--ink", "--ink-2", "--quiet", "--accent", "--ok", "--hud", "--wall",
+            "--ink", "--ink-2", "--quiet", "--accent", "--ok", "--hud", "--wall", "--link",
         ] {
             for bg in ["--paper", "--sheet"] {
                 let (a, b) = (luminance(&tokens[fg]), luminance(&tokens[bg]));
@@ -1921,10 +1921,22 @@ fn views_have_routes_and_old_links_still_land() {
         assert!(html.contains(&format!("id=\"view-{view}\"")));
     }
     // Links from earlier versions of the page land on the view that took
-    // their place.
+    // their place. The calls waiting for a person are on the home, and so
+    // is the count of them in the menu.
     assert!(js.contains(
-        "operation: [\"home\"], overview: [\"home\"], approvals: [\"live\"], activity: [\"chain\"],"
+        "operation: [\"home\"], overview: [\"home\"], approvals: [\"home\"], activity: [\"chain\"],"
     ));
+    let home_link = html
+        .split("<a href=\"#/home\" data-view=\"home\">")
+        .nth(1)
+        .unwrap()
+        .split("</a>")
+        .next()
+        .unwrap();
+    assert!(
+        home_link.contains("id=\"nav-badge\""),
+        "the pending count is not on the home link"
+    );
     for function in [
         "renderHome",
         "renderLive",
@@ -2050,7 +2062,7 @@ fn drawings_have_a_text_alternative_and_a_list_view() {
     }
     // The list view is text: rows reached by keyboard, no canvas.
     let list = js
-        .split("function hudList() {")
+        .split("function feedList(limit) {")
         .nth(1)
         .unwrap()
         .split("\n}\n")
