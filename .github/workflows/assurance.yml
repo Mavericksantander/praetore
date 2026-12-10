@@ -294,7 +294,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       # Reads only the lockfile: nothing is installed and no script runs.
@@ -368,7 +368,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       # node:test only, no npm packages. The times are checked with explicit
@@ -884,7 +884,7 @@ jobs:
           mkdir ../mcp-smoke-bin
           tar -C ../mcp-smoke-bin -xzf "${name}.tar.gz"
           echo "MCP_BINARY=${GITHUB_WORKSPACE}/mcp-smoke-bin/${name}/praetore-mcp" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       # @modelcontextprotocol/server-filesystem@2.3.0 and its dependencies
@@ -1034,7 +1034,7 @@ jobs:
             grep -q "replay store case $case: denied: .*extended ACL entries" <<<"$output" || { echo "::error::ACL case $case did not run"; exit 1; }
           done
           grep -q "acl check on macOS: none, entry, removed: ok" <<<"$output" || { echo "::error::the real ACL check test did not run"; exit 1; }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       # @modelcontextprotocol/server-filesystem@2.3.0 and its dependencies
