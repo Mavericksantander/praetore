@@ -25,6 +25,10 @@ const APPROVER_KEY: &str = "approver.local-dev.key";
 pub const ISSUER_NAME: &str = "praetore-mcp-local-issuer";
 pub const CAPABILITY: &str = "mcp:tools/call";
 pub const ACTION_TYPE: &str = "mcp.tools/call";
+/// The server's response to a forwarded `tools/call`. A policy that declares
+/// it (as Mission) has every such response evaluated and journaled; one
+/// that does not has responses relayed unread.
+pub const RESULT_ACTION_TYPE: &str = "mcp.tools/result";
 pub const AUDIENCE: &str = "praetore-mcp-local";
 pub const DEFAULT_POLICY_ID: &str = "praetore-mcp-default";
 /// Id of the ALLOW rule that `init` wrote up to 0.3.4. `init` no longer
@@ -292,14 +296,19 @@ fn write_approver_pair(home: &Home, secret: &[u8; 32]) -> Result<(), String> {
     )
 }
 
-/// The policy `init` writes: no rules, so every `tools/call` is denied by
-/// default (in enforce mode; observe records DENY and forwards). Only `tools/call` is
+/// The policy `init` writes: one rule per content detector
+/// ([`crate::policy::detector_rules`]) and no ALLOW rule, so every
+/// `tools/call` is denied by default (in enforce mode; observe records DENY
+/// and forwards). Once a tool is allowed, a call whose arguments fire a
+/// detector is still denied or held for approval, because DENY and
+/// REQUIRE_APPROVAL take precedence over ALLOW. Only `tools/call` is
 /// evaluated, so `initialize`, `tools/list` and every other message reach
 /// the server without a rule and a client can start it and list its tools.
 pub fn default_policy() -> Policy {
-    Policy::new_v2(DEFAULT_POLICY_ID, 1, Vec::new())
+    Policy::new_v2(DEFAULT_POLICY_ID, 1, crate::policy::detector_rules())
         // G7: every MCP `tools/call` is a mission action. A tool named
         // `safety:...` is a safety action only if the policy declares it Safety.
+        // Response inspection stays off until `policy inspect-results`.
         .with_mission_actions([ACTION_TYPE])
 }
 
@@ -467,7 +476,7 @@ pub fn read_issuer_pins(path: &Path) -> Result<Vec<TrustedAuthorityIssuer>, Stri
 }
 
 pub fn load_policy(home: &Home) -> Result<Policy, String> {
-    Policy::from_json(&read(&home.policy())?).map_err(|e| {
+    let policy = Policy::from_json(&read(&home.policy())?).map_err(|e| {
         let hint = match e {
             praetore_core::PraetoreError::PolicyFormatUnsupported { found: 1, .. } => format!(
                 " (policy format 1, written before G7: add \"format_version\": 2 and \"action_classes\": {{\"{ACTION_TYPE}\": \"Mission\"}}, or run `praetore policy classify --policy {}` to propose the table)",
@@ -476,7 +485,10 @@ pub fn load_policy(home: &Home) -> Result<Policy, String> {
             _ => String::new(),
         };
         format!("{}: invalid policy: {e}{hint}", home.policy().shown())
-    })
+    })?;
+    crate::unparsed::refuse_reserved_type(&policy)
+        .map_err(|e| format!("{}: invalid policy: {e}", home.policy().shown()))?;
+    Ok(policy)
 }
 
 pub fn load(home: &Home) -> Result<LoadedHome, String> {

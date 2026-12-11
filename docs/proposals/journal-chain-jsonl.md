@@ -88,6 +88,10 @@ trigger), signed with the evidence attester key that the binary passes in
 - **Unanchored head (T-016).** Without `--expected-head` the verifier reports
   the `head_not_anchored` warning (stderr and `details.warnings`);
   `--require-anchored` turns it into a failure (`JOURNAL_NOT_ANCHORED`).
+  `praetore-verify outcomes` takes the same flag with the same code. On a
+  range, `--require-anchored` also needs `--expected-anchor`
+  (`JOURNAL_RANGE_NOT_ANCHORED` otherwise), and `range_start` is reported
+  only when the anchor was checked.
 - **Attester key rotation.** Records and receipts keep the signature of the
   key that was current when they were written; nothing is re-signed (the
   table is append-only). `praetore journal-export` and `praetore-verify
@@ -153,6 +157,14 @@ Cualquier fallo termina con exit distinto de 0, un código en stdout
 (`JOURNAL_CHAIN_FAIL`, `JOURNAL_HEAD_MISMATCH`, `EVIDENCE_FAIL`, `AUTH_FAIL`,
 `POLICY_MISMATCH`, `INVALID_REQUEST`, `INPUT_TOO_LARGE`) y un mensaje en
 stderr que indica la entrada. El comportamiento es fail-closed.
+
+Sin `--expected-head` la verificación termina con exit 0 aunque la cadena
+esté cortada al final o reenlazada: solo se imprime el aviso
+`head_not_anchored`. Con `--require-anchored` (opcional, no es el default) ese
+caso falla con `JOURNAL_NOT_ANCHORED` (exit 1). `praetore-mcp verify` informa
+el mismo estado como `UNANCHORED`, con exit 3, que no es un éxito. Un script
+que solo mira el exit code debe pasar `--expected-head` o
+`--require-anchored`.
 
 ## Límites
 

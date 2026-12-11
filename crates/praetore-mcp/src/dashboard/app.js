@@ -38,7 +38,9 @@ const I18N = {
     m_visual: "Visual", m_list: "Lista", m_diagram: "Diagrama",
     h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verify: "verify",
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendientes", h_pending_sub: "aviso sin firma",
+    h_deny_sub: (n) => `+ ${n} denegadas en observe, no bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "verify no pudo correr",
+    h_verify_unanchored: (n) => `UNANCHORED · ${n} recibos verificados, faltan heads: no es OK`,
     h_mode_mixed: (e, o) => `enforce y observe (${e} enforce, ${o} observe)`,
     h_empty: "Todavía no hay recibos. Aparecen cuando un cliente MCP llama a una herramienta a través de praetore-mcp wrap.",
     h_to_live: "Ver en vivo →", h_to_chain: "Ver la cadena →",
@@ -47,6 +49,7 @@ const I18N = {
     l_cap_empty: "Esperando la primera llamada a una herramienta.",
     l_more: (n) => `${n} decisiones anteriores en la cadena →`,
     l_allow: "PERMITIDA", l_deny: "BLOQUEADA", l_ask: "PIDIÓ APROBACIÓN",
+    l_deny_ran: "DENEGADA · NO BLOQUEADA", l_deny_only: "DENEGADA",
     l_default_deny: "default deny: ninguna regla lo permite", l_rule: (id) => `regla ${id}`, l_guard: (g) => `comprobación del motor: ${g}`,
     l_observe: "observe: registrada, no aplicada",
     l_unverified: "verify falla", l_reason_more: "la razón sigue en el detalle del recibo: haz clic en la fila", h_server_note: "de los 40 recibos más recientes", c_receipt: "recibo",
@@ -85,13 +88,14 @@ const I18N = {
     cta_pending: (n) => n === 1 ? "Una acción espera tu decisión." : `${n} acciones esperan tu decisión.`,
     cta_sub: "Tu agente está en pausa hasta que la apruebes o la rechaces desde una terminal.",
     review: "Revisar",
-    k_total: "Decisiones", k_allow: "Permitidas", k_deny: "Bloqueadas", k_ask: "Pidieron aprobación",
+    k_total: "Decisiones", k_allow: "Permitidas", k_deny: "Denegadas", k_ask: "Pidieron aprobación",
     pct: (p) => `${p}% del total`, k_total_foot: (n) => `${n} en modo enforce`,
     chart_title: "Actividad", chart_hours: "Últimas 24 horas, por hora", chart_days: "Últimos 14 días, por día",
     recent: "Actividad reciente", see_all: "Ver todo →",
     tools_title: "Herramientas más usadas", tools_sub: "Llamadas por herramienta",
     empty_recent: "Todavía no hay actividad.",
-    d_ALLOW: "Permitida", d_DENY: "Bloqueada", d_REQUIRE_APPROVAL: "Pidió aprobación",
+    d_ALLOW: "Permitida", d_DENY: "Denegada", d_REQUIRE_APPROVAL: "Pidió aprobación",
+    e_blocked: "Bloqueada", e_not_applied: "Denegada · no bloqueada",
     ap_pending: "Esperando decisión", ap_expired: "Vencida", ap_held: "Retenida (sin decisión)", ap_approve: "Aprobada",
     ap_reject: "Rechazada", ap_executed: "Ejecutada tras aprobación", ap_would: "En enforce pediría aprobación",
     pend_none_t: "Nada pendiente.", pend_none_d: "No hay acciones esperando aprobación.",
@@ -147,7 +151,7 @@ const I18N = {
     why_same: "La política actual es la misma con que se decidió. La regla dice:",
     why_changed: "La política cambió después de esta decisión: la regla de hoy puede ser otra.",
     unbound_short: (id) => `${id} (sin aplicar)`,
-    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falla(s)`, verify_chip_err: "verify no corrió",
+    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falla(s)`, verify_chip_err: "verify no corrió", verify_chip_unanchored: "verify UNANCHORED",
     empty_filter_t: "Sin resultados", empty_filter_d: "Prueba con otro filtro.",
     tab_summary: "Resumen", tab_signatures: "Verificación", tab_paths: "Rutas", tab_json: "Datos técnicos",
     f_decision: "Decisión", f_rule: "Regla", f_mode: "Modo", f_server: "Servidor", f_tool: "Herramienta",
@@ -172,6 +176,7 @@ const I18N = {
     allow_all_tag: "Permite todo",
     pol_note: "Los procesos wrap leen la política al arrancar: reinicia tu cliente MCP después de cambiarla.",
     int_ok: "El journal está íntegro.", int_fail: "Se encontraron fallas",
+    int_unanchored: "Las comprobaciones pasaron, pero faltan heads: no es OK.",
     verified_n: (ok, total, failed) => `${ok} de ${total} recibos verificados, ${failed} fallas`,
     head: "Journal head",
     head_text: (n, seq, u) => `${n} entradas encadenadas, próximo seq ${seq}, ${u} sin encadenar anteriores`,
@@ -207,8 +212,10 @@ const I18N = {
     sub_chain: "The receipts in order, joined by their hash link",
     m_visual: "Visual", m_list: "List", m_diagram: "Diagram",
     h_agent: "Agent", h_server: "Server", h_mode: "Mode", h_verify: "verify",
-    h_allow: "Allowed", h_deny: "Denied", h_pending: "Pending", h_pending_sub: "notice not signed",
+    h_allow: "Allowed", h_deny: "Blocked", h_pending: "Pending", h_pending_sub: "notice not signed",
+    h_deny_sub: (n) => `+ ${n} denied in observe, not blocked`,
     h_verify_ok: (n) => `OK · ${n} receipts verified`, h_verify_err: "verify could not run",
+    h_verify_unanchored: (n) => `UNANCHORED · ${n} receipts verified, heads missing: not OK`,
     h_mode_mixed: (e, o) => `enforce and observe (${e} enforce, ${o} observe)`,
     h_empty: "No receipts yet. They appear when an MCP client calls a tool through praetore-mcp wrap.",
     h_to_live: "See it live →", h_to_chain: "See the chain →",
@@ -216,7 +223,8 @@ const I18N = {
     l_cap_quiet: (when) => `No decisions in the last 15 minutes. The last one was ${when}.`,
     l_cap_empty: "Waiting for the first tool call.",
     l_more: (n) => `${n} earlier decisions in the chain →`,
-    l_allow: "ALLOWED", l_deny: "DENIED", l_ask: "ASKED FOR APPROVAL",
+    l_allow: "ALLOWED", l_deny: "BLOCKED", l_ask: "ASKED FOR APPROVAL",
+    l_deny_ran: "DENIED · NOT BLOCKED", l_deny_only: "DENIED",
     l_default_deny: "default deny: no rule allows it", l_rule: (id) => `rule ${id}`, l_guard: (g) => `engine check: ${g}`,
     l_observe: "observe: recorded, not applied",
     l_unverified: "verify fails", l_reason_more: "the reason continues in the receipt detail: click the row", h_server_note: "from the 40 most recent receipts", c_receipt: "receipt",
@@ -255,13 +263,14 @@ const I18N = {
     cta_pending: (n) => n === 1 ? "One action is waiting for you." : `${n} actions are waiting for you.`,
     cta_sub: "Your agent is paused until you approve or reject it from a terminal.",
     review: "Review",
-    k_total: "Decisions", k_allow: "Allowed", k_deny: "Blocked", k_ask: "Asked for approval",
+    k_total: "Decisions", k_allow: "Allowed", k_deny: "Denied", k_ask: "Asked for approval",
     pct: (p) => `${p}% of total`, k_total_foot: (n) => `${n} in enforce mode`,
     chart_title: "Activity", chart_hours: "Last 24 hours, by hour", chart_days: "Last 14 days, by day",
     recent: "Recent activity", see_all: "View all →",
     tools_title: "Most used tools", tools_sub: "Calls per tool",
     empty_recent: "No activity yet.",
-    d_ALLOW: "Allowed", d_DENY: "Blocked", d_REQUIRE_APPROVAL: "Asked for approval",
+    d_ALLOW: "Allowed", d_DENY: "Denied", d_REQUIRE_APPROVAL: "Asked for approval",
+    e_blocked: "Blocked", e_not_applied: "Denied · not blocked",
     ap_pending: "Waiting for decision", ap_expired: "Expired", ap_held: "Held (no decision)", ap_approve: "Approved",
     ap_reject: "Rejected", ap_executed: "Executed after approval", ap_would: "Enforce would ask",
     pend_none_t: "Nothing pending.", pend_none_d: "No actions are waiting for approval.",
@@ -317,7 +326,7 @@ const I18N = {
     why_same: "The current policy is the one it was decided under. The rule says:",
     why_changed: "The policy changed after this decision: today's rule may differ.",
     unbound_short: (id) => `${id} (not applied)`,
-    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} failure(s)`, verify_chip_err: "verify did not run",
+    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} failure(s)`, verify_chip_err: "verify did not run", verify_chip_unanchored: "verify UNANCHORED",
     empty_filter_t: "No results", empty_filter_d: "Try another filter.",
     tab_summary: "Summary", tab_signatures: "Verification", tab_paths: "Paths", tab_json: "Technical data",
     f_decision: "Decision", f_rule: "Rule", f_mode: "Mode", f_server: "Server", f_tool: "Tool",
@@ -342,6 +351,7 @@ const I18N = {
     allow_all_tag: "Allows everything",
     pol_note: "wrap processes read the policy when they start: restart your MCP client after changing it.",
     int_ok: "The journal is intact.", int_fail: "Failures found",
+    int_unanchored: "The checks passed, but heads are missing: not OK.",
     verified_n: (ok, total, failed) => `${ok} of ${total} receipts verified, ${failed} failures`,
     head: "Journal head",
     head_text: (n, seq, u) => `${n} chained entries, next seq ${seq}, ${u} unchained earlier entries`,
@@ -378,7 +388,9 @@ const I18N = {
     m_visual: "Visual", m_list: "Lista", m_diagram: "Diagrama",
     h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verify: "verify",
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendentes", h_pending_sub: "aviso sem assinatura",
+    h_deny_sub: (n) => `+ ${n} negadas em observe, não bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "o verify não pôde rodar",
+    h_verify_unanchored: (n) => `UNANCHORED · ${n} recibos verificados, faltam heads: não é OK`,
     h_mode_mixed: (e, o) => `enforce e observe (${e} enforce, ${o} observe)`,
     h_empty: "Ainda não há recibos. Eles aparecem quando um cliente MCP chama uma ferramenta através de praetore-mcp wrap.",
     h_to_live: "Ver ao vivo →", h_to_chain: "Ver a cadeia →",
@@ -387,6 +399,7 @@ const I18N = {
     l_cap_empty: "Esperando a primeira chamada a uma ferramenta.",
     l_more: (n) => `${n} decisões anteriores na cadeia →`,
     l_allow: "PERMITIDA", l_deny: "BLOQUEADA", l_ask: "PEDIU APROVAÇÃO",
+    l_deny_ran: "NEGADA · NÃO BLOQUEADA", l_deny_only: "NEGADA",
     l_default_deny: "default deny: nenhuma regra a permite", l_rule: (id) => `regra ${id}`, l_guard: (g) => `verificação do motor: ${g}`,
     l_observe: "observe: registrada, não aplicada",
     l_unverified: "verify falha", l_reason_more: "o motivo continua no detalhe do recibo: clique na linha", h_server_note: "dos 40 recibos mais recentes", c_receipt: "recibo",
@@ -425,13 +438,14 @@ const I18N = {
     cta_pending: (n) => n === 1 ? "Uma ação aguarda sua decisão." : `${n} ações aguardam sua decisão.`,
     cta_sub: "Seu agente está em pausa até você aprovar ou rejeitar em um terminal.",
     review: "Revisar",
-    k_total: "Decisões", k_allow: "Permitidas", k_deny: "Bloqueadas", k_ask: "Pediram aprovação",
+    k_total: "Decisões", k_allow: "Permitidas", k_deny: "Negadas", k_ask: "Pediram aprovação",
     pct: (p) => `${p}% do total`, k_total_foot: (n) => `${n} em modo enforce`,
     chart_title: "Atividade", chart_hours: "Últimas 24 horas, por hora", chart_days: "Últimos 14 dias, por dia",
     recent: "Atividade recente", see_all: "Ver tudo →",
     tools_title: "Ferramentas mais usadas", tools_sub: "Chamadas por ferramenta",
     empty_recent: "Ainda não há atividade.",
-    d_ALLOW: "Permitida", d_DENY: "Bloqueada", d_REQUIRE_APPROVAL: "Pediu aprovação",
+    d_ALLOW: "Permitida", d_DENY: "Negada", d_REQUIRE_APPROVAL: "Pediu aprovação",
+    e_blocked: "Bloqueada", e_not_applied: "Negada · não bloqueada",
     ap_pending: "Aguardando decisão", ap_expired: "Vencida", ap_held: "Retida (sem decisão)", ap_approve: "Aprovada",
     ap_reject: "Rejeitada", ap_executed: "Executada após aprovação", ap_would: "Em enforce pediria aprovação",
     pend_none_t: "Nada pendente.", pend_none_d: "Não há ações aguardando aprovação.",
@@ -487,7 +501,7 @@ const I18N = {
     why_same: "A política atual é a mesma com que se decidiu. A regra diz:",
     why_changed: "A política mudou depois desta decisão: a regra de hoje pode ser outra.",
     unbound_short: (id) => `${id} (não aplicada)`,
-    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falha(s)`, verify_chip_err: "verify não rodou",
+    verify_chip_ok: (n) => `verify OK · ${n}`, verify_chip_fail: (f) => `verify: ${f} falha(s)`, verify_chip_err: "verify não rodou", verify_chip_unanchored: "verify UNANCHORED",
     empty_filter_t: "Sem resultados", empty_filter_d: "Tente outro filtro.",
     tab_summary: "Resumo", tab_signatures: "Verificação", tab_paths: "Caminhos", tab_json: "Dados técnicos",
     f_decision: "Decisão", f_rule: "Regra", f_mode: "Modo", f_server: "Servidor", f_tool: "Ferramenta",
@@ -512,6 +526,7 @@ const I18N = {
     allow_all_tag: "Permite tudo",
     pol_note: "Os processos wrap leem a política ao iniciar: reinicie seu cliente MCP depois de alterá-la.",
     int_ok: "O journal está íntegro.", int_fail: "Foram encontradas falhas",
+    int_unanchored: "As verificações passaram, mas faltam heads: não é OK.",
     verified_n: (ok, total, failed) => `${ok} de ${total} recibos verificados, ${failed} falhas`,
     head: "Journal head",
     head_text: (n, seq, u) => `${n} entradas encadeadas, próximo seq ${seq}, ${u} não encadeadas anteriores`,
@@ -654,8 +669,28 @@ function decisionClass(decision) {
   return decision === "ALLOW" ? "ok" : decision === "DENY" ? "bad" : "warn";
 }
 
-function decisionTag(decision) {
-  return el("span", { class: `tag ${decisionClass(decision)}` }, t(`d_${decision}`));
+// What the proxy did with the call of a DENY receipt: `deny_effect` of
+// /api/state, the labels of gate::DenyEffect (a Rust test holds this table
+// to that enum). "Blocked" is said only of `blocked`. A DENY with no effect
+// (a mode the receipt does not name) is shown as the decision alone.
+const DENY_EFFECT = {
+  blocked: { cls: "bad", tag: "e_blocked", hud: "l_deny" },
+  not_applied: { cls: "warn", tag: "e_not_applied", hud: "l_deny_ran" },
+};
+
+function denyEffect(r) {
+  return typeof r.deny_effect === "string" && Object.hasOwn(DENY_EFFECT, r.deny_effect) ? DENY_EFFECT[r.deny_effect] : null;
+}
+
+// True only for a DENY the proxy did not forward.
+function denyBlocked(r) {
+  return denyEffect(r) === DENY_EFFECT.blocked;
+}
+
+function decisionTag(r) {
+  const effect = r.decision === "DENY" ? denyEffect(r) : null;
+  if (effect) return el("span", { class: `tag ${effect.cls}` }, t(effect.tag));
+  return el("span", { class: `tag ${decisionClass(r.decision)}` }, t(`d_${r.decision}`));
 }
 
 function basename(path) {
@@ -843,9 +878,12 @@ function renderShell() {
   chip.textContent = t("mode_readonly");
   const v = state.verify;
   const verifyChip = document.getElementById("verify-chip");
-  verifyChip.className = v.status === "ok" ? "chip ok" : "chip bad";
-  verifyChip.textContent = v.status === "ok" ? t("verify_chip_ok", `${v.verified}/${v.total}`)
-    : v.status === "fail" ? t("verify_chip_fail", v.failed) : t("verify_chip_err");
+  const level = verifyLevel(v);
+  verifyChip.className = level === "OK" ? "chip ok" : level === "UNANCHORED" ? "chip warn" : "chip bad";
+  verifyChip.textContent = level === "OK" ? t("verify_chip_ok", `${v.verified}/${v.total}`)
+    : level === "UNANCHORED" ? t("verify_chip_unanchored")
+      : level === "FAIL" ? t("verify_chip_fail", v.failed) : t("verify_chip_err");
+  verifyChip.setAttribute("data-assurance", level);
   verifyChip.setAttribute("href", "#/info/integrity");
 }
 
@@ -994,6 +1032,24 @@ function stat(label, color, value, sub) {
     el("dd", {}, value, sub ? el("small", {}, sub) : null));
 }
 
+// The level of the live verify result (`state.verify`), in the words of
+// `verify`'s summary line. `verify.assurance` is served by dashboard.rs
+// `live_assurance` (a Rust test holds this table to it). `status: "ok"`
+// alone is not a pass: without the level it is UNANCHORED, and a level this
+// page does not know is FAIL.
+const VERIFY_LEVEL = {
+  anchored: "OK",
+  unanchored: "UNANCHORED",
+  failed: "FAIL",
+};
+
+function verifyLevel(v) {
+  if (v.status === "error") return "ERROR";
+  if (v.status !== "ok") return "FAIL";
+  if (v.assurance === undefined || v.assurance === null) return "UNANCHORED";
+  return typeof v.assurance === "string" && Object.hasOwn(VERIFY_LEVEL, v.assurance) ? VERIFY_LEVEL[v.assurance] : "FAIL";
+}
+
 // ---------- home ----------
 
 function modeText() {
@@ -1019,8 +1075,10 @@ function renderHome() {
   const latest = state.recent.find((r) => !r.parse_error);
   const servers = [...new Set(state.recent.map((r) => r.server).filter((x) => typeof x === "string"))];
   let verifyLine;
-  if (v.status === "ok") verifyLine = el("span", { class: "ok-text" }, t("h_verify_ok", v.verified));
-  else if (v.status === "fail") verifyLine = el("span", { class: "bad-text mono" }, v.failures[0] || t("verify_chip_fail", v.failed));
+  const level = verifyLevel(v);
+  if (level === "OK") verifyLine = el("span", { class: "ok-text" }, t("h_verify_ok", v.verified));
+  else if (level === "UNANCHORED") verifyLine = el("span", { class: "warn-text" }, t("h_verify_unanchored", v.verified));
+  else if (level === "FAIL") verifyLine = el("span", { class: "bad-text mono" }, v.failures[0] || t("verify_chip_fail", v.failed));
   else verifyLine = el("span", { class: "bad-text" }, `${t("h_verify_err")}: `, el("span", { class: "mono" }, String(v.error)));
   const ident = el("dl", { class: "home-ident" },
     el("div", {}, el("dt", {}, t("h_agent")), el("dd", { class: "mono" }, latest ? latest.signatures.agent.agent_id : "-")),
@@ -1030,7 +1088,7 @@ function renderHome() {
     el("div", {}, el("dt", {}, t("h_verify")), el("dd", {}, verifyLine)));
   const numbers = el("dl", { class: "home-numbers" },
     stat(t("h_allow"), "var(--allow)", String(s.allow)),
-    stat(t("h_deny"), "var(--deny)", String(s.deny)),
+    stat(t("h_deny"), "var(--deny)", String(s.blocked), s.deny_not_applied > 0 ? t("h_deny_sub", s.deny_not_applied) : null),
     stat(t("h_pending"), "var(--ask)", String(pending().length), t("h_pending_sub")));
   root.append(el("div", { class: "home" },
     ident, numbers,
@@ -1164,7 +1222,7 @@ function drawHud(now) {
       ctx.textAlign = "right";
       ctx.font = `10px ${c.mono}`;
       ctx.fillStyle = color;
-      const label = r.decision === "ALLOW" ? t("l_allow") : r.decision === "DENY" ? t("l_deny") : t("l_ask");
+      const label = r.decision === "ALLOW" ? t("l_allow") : r.decision === "DENY" ? t((denyEffect(r) || { hud: "l_deny_only" }).hud) : t("l_ask");
       ctx.fillText(label, boxX + boxW - 10, y + 17);
       if (row.cut) {
         // verify failed for this receipt: say so in the box, and write
@@ -1199,9 +1257,9 @@ function drawHud(now) {
     if (outcome > 0 && r.decision !== "ALLOW") {
       const wallH = 40 * outcome;
       if (r.decision === "DENY") {
-        // Observe mode records a DENY that was not applied: the wall is
-        // only outlined.
-        if (observe) {
+        // A DENY that was not applied (observe forwarded the call): the
+        // wall is only outlined.
+        if (!denyBlocked(r)) {
           ctx.strokeStyle = rgba(c.wall, 0.8);
           ctx.setLineDash([3, 3]);
           ctx.strokeRect(wallX - 3, mid - wallH / 2, 6, wallH);
@@ -1225,7 +1283,9 @@ function drawHud(now) {
         ctx.fillStyle = r.decision === "DENY" ? c.wall : c.ask;
         const room = wallX - spineX - 30;
         let text = r.decision === "DENY" ? wallText(r) : row.pending ? t("l_pending") : (approvalLabel(r.approval) || { text: wallText(r) }).text;
-        if (observe) text = `${text} · ${t("l_observe")}`;
+        // First, so that clipping the line never cuts it. Not on a DENY
+        // observe did apply (a call the policy does not classify).
+        if (r.decision === "DENY" ? r.deny_effect === "not_applied" : observe) text = `${t("l_observe")} · ${text}`;
         ctx.fillText(clipText(ctx, text, room), wallX - 12, mid - 6);
       }
     }
@@ -1299,7 +1359,7 @@ function hudList() {
         el("div", { class: "why-line mono" }, r.decision === "ALLOW" ? "" : wallText(r)),
         waiting ? el("div", { class: "unsigned" }, t("l_pending")) : null,
         cut ? el("div", { class: "bad-text mono" }, `✕ ${t("l_unverified")}: ${cut}`) : null),
-      outcome ? el("span", { class: `tag ${outcome.cls}` }, outcome.text) : decisionTag(r.decision),
+      outcome ? el("span", { class: `tag ${outcome.cls}` }, outcome.text) : decisionTag(r),
       hudTime(r)), () => openDrawer(r), r.evidence_id));
   }
   if (!list.children.length) list.append(el("li", { class: "muted" }, t("empty_recent")));
@@ -1494,7 +1554,7 @@ function drawChain() {
     ctx.stroke();
     ctx.setLineDash([]);
     if (r.decision === "DENY") {
-      if (r.mode === "observe") {
+      if (!denyBlocked(r)) {
         ctx.strokeStyle = c.wall;
         ctx.strokeRect(branchX, y - 9, 4, 18);
       } else {
@@ -1865,7 +1925,7 @@ function renderTable() {
         el("td", { class: "cell-action" }, el("strong", {}, toolLabel(r.tool)),
           el("div", { class: "target mono", title: target.full }, target.full || target.short || "-")),
         el("td", {}, r.server ?? "-"),
-        el("td", {}, decisionTag(r.decision), label ? el("div", { class: "muted", style: "font-size:12px;margin-top:4px" }, label.text) : null),
+        el("td", {}, decisionTag(r), label ? el("div", { class: "muted", style: "font-size:12px;margin-top:4px" }, label.text) : null),
         el("td", { class: "mono" }, whyShort(r)),
         el("td", {}, el("span", { class: `check-icon ${r.verified ? "ok" : "bad"}`, title: r.verified ? t("st_ok") : t("st_fail") },
           r.verified ? "✓" : "✕")));
@@ -1945,7 +2005,7 @@ function renderDrawer() {
   scrim.hidden = false;
   const target = targetOf(r.arguments);
   document.getElementById("drawer-title").replaceChildren(
-    r.parse_error ? el("span", { class: "tag bad" }, t("unreadable")) : decisionTag(r.decision),
+    r.parse_error ? el("span", { class: "tag bad" }, t("unreadable")) : decisionTag(r),
     el("h2", {}, r.parse_error ? t("unreadable") : toolLabel(r.tool)),
     el("div", { class: "target" }, target.full || `${r.location.file}:${r.location.line}`));
 
@@ -1986,7 +2046,7 @@ function drawerSummary(body, r) {
   const label = approvalLabel(r.approval);
   const cut = breakReason(r);
   const rows = kv([
-    [t("f_decision"), decisionTag(r.decision)],
+    [t("f_decision"), decisionTag(r)],
     [t("why"), whyBlock(r)],
     [t("f_server"), r.server],
     [t("f_tool"), toolLabel(r.tool)],
@@ -2132,8 +2192,10 @@ function renderIntegrity() {
     root.append(el("p", { class: "alert bad" }, `${t("verify_error")}: ${v.error}`));
     return;
   }
-  root.append(heroCard(v.status === "ok" ? "ok" : "bad", v.status === "ok" ? "✓" : "!",
-    v.status === "ok" ? t("int_ok") : t("int_fail"), t("verified_n", v.verified, v.total, v.failed), null));
+  const level = verifyLevel(v);
+  root.append(heroCard(level === "OK" ? "ok" : level === "UNANCHORED" ? "warn" : "bad", level === "OK" ? "✓" : "!",
+    level === "OK" ? t("int_ok") : level === "UNANCHORED" ? t("int_unanchored") : t("int_fail"),
+    t("verified_n", v.verified, v.total, v.failed), null));
   if (v.failures.length > 0) {
     const ul = el("ul", { class: "mono" });
     for (const f of v.failures) ul.append(el("li", {}, f));

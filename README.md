@@ -4,6 +4,7 @@
 [![Rust](https://img.shields.io/badge/Rust-core-000000?logo=rust)](https://www.rust-lang.org/)
 [![Python](https://img.shields.io/badge/Python-bindings-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-replay%20adapter-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![M8ven Score](https://m8ven.ai/badge/mcp/mavericksantander-praetore-cerobx?v=034ab20dcc67a3e1577c0a8f894c8f61)](https://m8ven.ai/mcp/mavericksantander-praetore-cerobx?s=readme)
 
 **Deterministic authorization and governance primitives for AI-enabled
 systems.**
@@ -72,6 +73,9 @@ Readers who want a prebuilt `praetore-mcp` binary and no Rust can install
 from the published v0.3.6 release:
 [Install from the v0.3.6 release](docs/install-prebuilt.md).
 The commands in this Quickstart stay a from-source path.
+For `praetore-mcp` in front of an MCP server in Claude Code, from nothing to
+two verified receipts in five commands, see
+[Quickstart: Claude Code](crates/praetore-mcp/README.md#quickstart-claude-code-from-nothing-to-verified-receipts).
 
 Run the self-contained example from the repository root:
 

@@ -1,8 +1,9 @@
 //! `examples/claude-code-mcp-policy/policy.json`: a praetore-mcp policy for
 //! the filesystem MCP server as Claude Code starts it after
 //! `praetore-mcp install --client claude-code` (server name `filesystem`).
-//! Read-only tools are allowed, the write tools are denied by name, and
-//! every other tool falls to the default deny. No rule needs an approval.
+//! Read-only tools are allowed, the write tools are denied by name, a call
+//! that fires a content detector is denied, and every other tool falls to
+//! the default deny. No rule needs an approval.
 //!
 //! The test runs what `praetore-mcp policy check` runs on the file, then
 //! evaluates calls with the gate of a fresh home that uses it.
@@ -106,6 +107,16 @@ fn the_example_policy_needs_the_server_name_and_sets_no_path_condition() {
         ),
         (DecisionOutcome::Deny, vec![])
     );
+    // A content detector denies an allowed read for every server.
+    assert_eq!(
+        decide_on(
+            &gate,
+            SERVER,
+            "read_text_file",
+            "/home/user/.ssh/id_ed25519"
+        ),
+        (DecisionOutcome::Deny, vec!["detect-credential_path".into()])
+    );
     // By tool name only: an allowed tool is allowed on any path.
     for path in ["/tmp/praetore-example/a.txt", "/home/user/other/b.txt"] {
         assert_eq!(
@@ -116,7 +127,11 @@ fn the_example_policy_needs_the_server_name_and_sets_no_path_condition() {
     }
     let text = fs::read_to_string(example()).unwrap();
     let policy = Policy::from_json(&text).unwrap();
+    // The detector rules apply to every server; the tool rules need the name.
     for rule in &policy.rules {
+        if praetore_mcp::policy::content_only(rule).is_some() {
+            continue;
+        }
         assert_eq!(rule.target.as_deref(), Some(SERVER), "{}", rule.id);
         assert!(
             rule.parameter_conditions.iter().all(|c| c.key == "tool"),
