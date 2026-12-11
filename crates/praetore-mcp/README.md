@@ -562,7 +562,20 @@ until the journal is checked. A call is forwarded only once its receipt
 is on disk, in observe as in enforce: a journal that cannot take the
 receipt (a blank or cut last line, a symlink, a read-only file, a held
 lock, a full disk) still reads back intact, so forwarding anyway would
-leave calls that ran with nothing for `verify` to see. A daily file that starts at
+leave calls that ran with nothing for `verify` to see. `verify` finds the
+next position with the same function as `wrap`: when `wrap` cannot append
+(a blank line at the end of the daily file, a whitespace-only later
+`*.jsonl` file, a symlink in place of `receipts/` or of the daily file,
+an unreadable last line), `verify` reports
+`FAIL journal: wrap cannot append the next receipt` and exits 1, with or
+without the heads: every call is refused, in both modes, until the journal
+is repaired, while the chain and its head stay intact. `verify` sees this
+only while the journal stays in that state: once it is repaired, `verify`
+with the heads kept earlier says OK again, so this check does not on its
+own show that calls were refused in between. A daily file that exists but
+does not open for append right now (for example read-only) is a
+`WARNING journal:` line, not a failure: permissions can change before the
+next call. A daily file that starts at
 `seq` 0 (and has at most 4096 entries) also verifies with `praetore-verify
 journal --journal FILE --attester-pin attester-public-key.hex`, with the same
 head.
