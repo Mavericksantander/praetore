@@ -307,9 +307,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -1057,9 +1057,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "portable-atomic"
@@ -1131,7 +1131,7 @@ checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
 name = "praetore-cli"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "axum",
  "ed25519-dalek",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-console"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "axum",
  "ed25519-dalek",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-gateway"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "axum",
  "ed25519-dalek",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-gateway-service"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-mcp"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "caseless",
  "ed25519-dalek",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-observe"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "axum",
  "hex",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-python"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "hex",
  "praetore-core",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-receipt"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-replay-postgres"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "axum",
  "ed25519-dalek",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-safety-client"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "praetore-core",
  "rustix",
@@ -1363,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-sandbox-fs"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "rustix",
  "thiserror",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "praetore-verify"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "hex",
  "praetore-core",
@@ -1812,9 +1812,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

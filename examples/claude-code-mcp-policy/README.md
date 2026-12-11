@@ -11,6 +11,10 @@ policy for your setup.
   `list_directory`, `directory_tree`, `search_files`, `get_file_info` and
   `list_allowed_directories`.
 - Denied by name: `write_file`, `edit_file` and `move_file`.
+- Denied by content, for every tool: a call whose arguments fire one of
+  the five content detectors (`detect-secret`, `detect-credential_path`,
+  `detect-prompt_injection`, `detect-exfiltration`, `detect-piped_exec`),
+  so an allowed read of `~/.ssh/id_rsa` is still denied.
 - Every other tool falls to the default deny. No rule asks for an approval.
 
 A DENY blocks the call only in enforce mode (`wrap --mode enforce`, written
@@ -21,7 +25,7 @@ records the DENY, that is, what enforce mode would have blocked.
 ## Two conditions
 
 - **The MCP server must be named `filesystem`.** Every rule has
-  `"target": "filesystem"`, and the target is the server name in the
+  `"target": "filesystem"` (the detector rules have no target), and the target is the server name in the
   Claude Code configuration (the name `install` passes to `wrap --name`).
   Under any other name no rule matches and every call is denied by default.
 - **The policy sets no path conditions.** It decides by tool name only.

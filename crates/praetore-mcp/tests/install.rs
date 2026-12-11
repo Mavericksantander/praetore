@@ -864,3 +864,182 @@ fn claude_code_six_a_entries_exit_1_in_dry_run_and_yes() {
         }
     }
 }
+
+/// `install --client claude-code --add NAME -- <command>` in a user home
+/// whose `~/.claude.json` is `CC_USER`; returns (temp, praetore home, file).
+fn cc_add_setup() -> (tempfile::TempDir, String, std::path::PathBuf) {
+    let (temp, home) = cc_setup();
+    let user_home = temp.path().join("user");
+    fs::create_dir_all(&user_home).unwrap();
+    let claude_json = user_home.join(".claude.json");
+    fs::write(&claude_json, CC_USER).unwrap();
+    (temp, home, claude_json)
+}
+
+fn cc_add(home: &str, claude_json: &Path, name: &str, command: &[&str]) -> Output {
+    let user_home = claude_json.parent().unwrap();
+    let mut args = vec![
+        "install",
+        "--client",
+        "claude-code",
+        "--dir",
+        home,
+        "--yes",
+        "--add",
+        name,
+        "--",
+    ];
+    args.extend_from_slice(command);
+    run_in(&args, user_home, user_home)
+}
+
+#[test]
+fn claude_code_add_writes_the_server_wrapped_and_uninstall_leaves_it_raw() {
+    let (_temp, home, claude_json) = cc_add_setup();
+    let server = ["npx", "-y", "some-mcp-server", "/a dir"];
+    let out = cc_add(&home, &claude_json, "notes", &server);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stdout).contains("  + notes (added: npx -y some-mcp-server \"/a dir\")\n"),
+        "{out:?}"
+    );
+    let installed = fs::read_to_string(&claude_json).unwrap();
+    // Only the mcpServers value changed.
+    assert_eq!(
+        outside_user_servers(&installed),
+        outside_user_servers(CC_USER)
+    );
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_praetore-mcp")).unwrap();
+    assert_eq!(
+        parse(&installed)["mcpServers"]["notes"],
+        serde_json::json!({
+            "command": exe.to_str().unwrap(),
+            "args": ["wrap", "--dir", home, "--name", "notes", "--mode", "observe", "--",
+                     "npx", "-y", "some-mcp-server", "/a dir"],
+        })
+    );
+
+    // The same command again changes nothing.
+    let out = cc_add(&home, &claude_json, "notes", &server);
+    assert!(out.status.success(), "{out:?}");
+    assert!(text(&out.stdout).contains("nothing to change"), "{out:?}");
+    assert_eq!(fs::read_to_string(&claude_json).unwrap(), installed);
+
+    let user_home = claude_json.parent().unwrap();
+    let out = run_in(
+        &["uninstall", "--client", "claude-code", "--yes"],
+        user_home,
+        user_home,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        parse(&fs::read_to_string(&claude_json).unwrap())["mcpServers"]["notes"],
+        serde_json::json!({"command": "npx", "args": ["-y", "some-mcp-server", "/a dir"]})
+    );
+}
+
+#[test]
+fn claude_code_add_never_replaces_a_server_that_runs_something_else() {
+    let (temp, home, claude_json) = cc_add_setup();
+    // CC_USER already has a `filesystem` server with other arguments.
+    let out = cc_add(
+        &home,
+        &claude_json,
+        "filesystem",
+        &["npx", "another-server"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("server filesystem is already defined as `npx -y @modelcontextprotocol/server-filesystem ${HOME}/projects`; --add does not replace a server")
+            && stderr.contains("file NOT modified"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&claude_json).unwrap(), CC_USER);
+    assert!(backups(&temp.path().join("user")).is_empty());
+
+    // Claude Code connects to `sentry` by its url and would never run a
+    // command there, so a command for that name is a conflict as well.
+    let with_command = CC_USER.replace(
+        "\"url\": \"https://mcp.sentry.dev/mcp\"",
+        "\"url\": \"https://mcp.sentry.dev/mcp\", \"command\": \"npx\", \"args\": [\"s\"]",
+    );
+    assert_ne!(with_command, CC_USER);
+    fs::write(&claude_json, &with_command).unwrap();
+    let out = cc_add(&home, &claude_json, "sentry", &["npx", "s"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read_to_string(&claude_json).unwrap(), with_command);
+    fs::write(&claude_json, CC_USER).unwrap();
+
+    // The command it already runs is not a conflict: it is wrapped as usual.
+    let out = cc_add(
+        &home,
+        &claude_json,
+        "filesystem",
+        &[
+            "npx",
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            "${HOME}/projects",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(!text(&out.stdout).contains("(added: "), "{out:?}");
+    let wrapped = parse(&fs::read_to_string(&claude_json).unwrap());
+    assert_eq!(wrapped["mcpServers"]["filesystem"]["args"][0], "wrap");
+    // Its other members stay.
+    assert_eq!(
+        wrapped["mcpServers"]["filesystem"]["env"]["LOG_LEVEL"],
+        "${LOG_LEVEL:-info}"
+    );
+}
+
+#[test]
+fn add_usage_errors_exit_2_and_write_nothing() {
+    let (temp, home, claude_json) = cc_add_setup();
+    let user_home = claude_json.parent().unwrap();
+    for (args, expected) in [
+        (
+            vec!["--client", "cursor", "--add", "x", "--", "server"],
+            "--add needs --client claude-code",
+        ),
+        (
+            vec!["--add", "x", "--", "server"],
+            "--add needs --client claude-code",
+        ),
+        (
+            vec!["--client", "claude-code", "--add", "x"],
+            "--add NAME needs `-- <command> [args...]`",
+        ),
+        (
+            vec!["--client", "claude-code", "--", "server"],
+            "`-- <command>` needs --add NAME",
+        ),
+        (
+            vec!["--client", "claude-code", "--add", "-x", "--", "server"],
+            "invalid server name \"-x\"",
+        ),
+    ] {
+        let mut all = vec!["install", "--dir", &home, "--yes"];
+        all.extend(args);
+        let out = run_in(&all, user_home, user_home);
+        assert_eq!(out.status.code(), Some(2), "{all:?}: {out:?}");
+        assert!(text(&out.stderr).contains(expected), "{all:?}: {out:?}");
+        assert_eq!(fs::read_to_string(&claude_json).unwrap(), CC_USER);
+    }
+    assert!(backups(&temp.path().join("user")).is_empty());
+    // uninstall takes no server command.
+    let out = run_in(
+        &[
+            "uninstall",
+            "--client",
+            "claude-code",
+            "--yes",
+            "--",
+            "server",
+        ],
+        user_home,
+        user_home,
+    );
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+}

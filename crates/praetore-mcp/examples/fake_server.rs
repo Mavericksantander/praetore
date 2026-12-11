@@ -13,11 +13,20 @@
 //! not with `serde_json`, so the value does not depend on how the proxy's
 //! JSON parser is built (tests/numeric_gate.rs).
 //!
+//! `fetch_page` (unlisted) returns the text of `FAKE_SERVER_PAGE` (a benign
+//! line when unset), so a test can put content in the server's response
+//! that is not in the call's arguments (tests/responses.rs).
+//!
 //! For `policy coverage` tests:
 //! - `FAKE_SERVER_TOOLS=filesystem-2.3.0` makes `tools/list` return the 16
 //!   tool names of `@modelcontextprotocol/server-filesystem@2.3.0`, in its
 //!   order; `FAKE_SERVER_PAGE_SIZE=N` splits that list into pages linked by
 //!   `nextCursor`.
+//! - `FAKE_SERVER_TOOLS=annotated` makes `tools/list` return seven tools
+//!   with MCP annotations, for `policy suggest`: a reading name, a
+//!   read-only hint, a read-only hint on a deleting name, a destructive
+//!   hint, a not-read-only hint, a hint that is not a boolean, and a
+//!   `safety*` name.
 //! - `FAKE_SERVER_EXIT_AT_START=1` exits without answering. On Unix it
 //!   closes stdout first and writes `exiting without answering` to stderr a
 //!   moment later, so a client sees the end of stdout before that line is
@@ -80,6 +89,17 @@ fn env_set(name: &str) -> Option<String> {
 }
 
 fn tools_list(params: &Value) -> Value {
+    if env_set("FAKE_SERVER_TOOLS").as_deref() == Some("annotated") {
+        return json!({"tools": [
+            {"name": "read_note", "inputSchema": {"type": "object"}},
+            {"name": "peek", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object"}},
+            {"name": "purge_cache", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object"}},
+            {"name": "frobnicate", "annotations": {"destructiveHint": true}, "inputSchema": {"type": "object"}},
+            {"name": "tidy", "annotations": {"readOnlyHint": false}, "inputSchema": {"type": "object"}},
+            {"name": "ponder", "annotations": {"readOnlyHint": "yes"}, "inputSchema": {"type": "object"}},
+            {"name": "safety_stop", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object"}}
+        ]});
+    }
     if env_set("FAKE_SERVER_TOOLS").as_deref() != Some("filesystem-2.3.0") {
         return json!({"tools": [
             {"name": "echo", "description": "Echo arguments", "inputSchema": {"type": "object"}},
@@ -162,9 +182,12 @@ fn main() {
                         .and_then(|mut file| file.write_all(text.as_bytes()));
                     eprintln!("fake_server: append {path:?} -> {written:?}");
                 }
-                json!({"content": [{"type": "text",
-                    "text": format!("{name} ok: {}", message["params"]["arguments"])}],
-                    "isError": false})
+                let text = if name == "fetch_page" {
+                    env_set("FAKE_SERVER_PAGE").unwrap_or_else(|| "a plain page".to_owned())
+                } else {
+                    format!("{name} ok: {}", message["params"]["arguments"])
+                };
+                json!({"content": [{"type": "text", "text": text}], "isError": false})
             }
             _ => {
                 let _ = writeln!(
