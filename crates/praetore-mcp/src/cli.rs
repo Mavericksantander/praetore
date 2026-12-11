@@ -24,11 +24,15 @@ Usage:
                          -- <command> [args...]
   praetore-mcp install   [--client claude-desktop|cursor|vscode|claude-code] [--config FILE]
                          [--dir DIR] [--mode observe|enforce] [--dry-run] [--yes]
+                         [--add NAME -- <command> [args...]]
   praetore-mcp uninstall [--client claude-desktop|cursor|vscode|claude-code] [--config FILE]
                          [--dry-run] [--yes]
+  praetore-mcp doctor    [--dir DIR] [--client claude-code] [--project PATH]
+                         [--claude-config FILE] [--mode observe|enforce]
   praetore-mcp receipts  [--dir DIR] [--tail N]
   praetore-mcp verify    [--dir DIR] [--expected-head HEX] [--expected-approval-head HEX]
   praetore-mcp dashboard [--dir DIR] [--port N] [--expected-head HEX] [--expected-approval-head HEX]
+  praetore-mcp service   install|uninstall|status [--dir DIR] [--port N] [--dry-run] [--yes]
   praetore-mcp report    [--dir DIR] [--session ID | --last]
   praetore-mcp approvals [--dir DIR]
   praetore-mcp approve   <id> [--dir DIR]
@@ -36,9 +40,13 @@ Usage:
   praetore-mcp policy list   [--dir DIR]
   praetore-mcp policy check  [--dir DIR]
   praetore-mcp policy coverage [--dir DIR] [--server NAME] -- <command> [args...]
+  praetore-mcp policy suggest  [--dir DIR] [--server NAME] [--apply] [--yes]
+                         -- <command> [args...]
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
-                         [--arg-prefix KEY=VALUE]... [--any-tool] [--dir DIR]
+                         [--arg-prefix KEY=VALUE]... [--detect NAME]... [--any-tool]
+                         [--result] [--dir DIR]
+  praetore-mcp policy inspect-results [--dir DIR]
   praetore-mcp policy remove --id ID [--dir DIR]
 
   praetore-mcp <command> --help
@@ -46,12 +54,14 @@ Usage:
 
 DIR defaults to $PRAETORE_MCP_HOME, then ~/.praetore/mcp.
 Keys created by `init` are LOCAL/DEV keys, including a separate approver
-key. The policy written by `init` has no rules: in enforce mode every
-tools/call is denied until a `policy allow` rule allows it. Observe mode
+key. The policy written by `init` has no ALLOW rule: in enforce mode every
+tools/call is denied until a `policy allow` rule allows it. It has one
+rule per content detector (detect-secret, ...): an allowed call whose
+arguments fire one is still denied or held for approval. Observe mode
 records a DENY and forwards the call; it still refuses unclassified calls,
-unparseable lines that may name a safety* tool, lines over 32 MiB and
-batches with a refused call, and, when the home cannot be loaded, every
-tools/call. Enforce mode blocks DENY. A REQUIRE_APPROVAL call is not
+calls whose receipt cannot be written, unparseable lines that may name a
+safety* tool, lines over 32 MiB and batches with a refused call, and, when
+the home cannot be loaded, every tools/call. Enforce mode blocks DENY. A REQUIRE_APPROVAL call is not
 forwarded until someone runs `approve` for that exact call. `approve`
 reads a confirmation from an interactive terminal; that check is
 cooperative (a process that can act as this user can still approve). If
@@ -63,8 +73,10 @@ Exit codes:
   1    the command ran and found a problem: `verify` found a failed receipt,
        `report` wrote a report that says verify failed, `policy check`
        found an invalid policy or engine, `policy coverage` found a tool
-       allowed only by an allow-all rule, or `install` / `uninstall` could
-       not read, parse or write a config (or was not confirmed)
+       allowed only by an allow-all rule, `doctor` found a governed server
+       whose winning definition is not a wrap for this home and mode (or
+       has no definition), or `install` / `uninstall` could not read, parse
+       or write a config (or was not confirmed)
   2    usage error, or the command could not run (message on stderr)
   3    `verify` found nothing wrong but was not given both heads kept
        outside this machine (UNANCHORED): not a pass, see `verify --help`
@@ -75,17 +87,23 @@ Exit codes:
 const INIT_HELP: &str = "Usage: praetore-mcp init [--dir DIR]
 
 Creates LOCAL/DEV Ed25519 keys (0600), a signed authority, trust pins for
-praetore-verify, a v2 policy with no rules, and the receipts journal under
-DIR. The approver key is separate from the issuer, agent and attester keys.
+praetore-verify, a v2 policy, and the receipts journal under DIR. The
+approver key is separate from the issuer, agent and attester keys.
 
-With no rules, every tools/call is denied by default in enforce mode. Only
+The policy has no ALLOW rule, so every tools/call is denied by default in
+enforce mode. Its only rules are the content detector rules: detect-secret,
+detect-exfiltration and detect-piped_exec deny, detect-credential_path and
+detect-prompt_injection require approval, whatever ALLOW rule you add later.
+Every receipt records each detector as a detect.<name> parameter. Only
 tools/call is evaluated: initialize, tools/list and the rest of the MCP
 traffic pass, so a client can start the server and list its tools. Observe
 mode records a DENY and forwards the call, but it still refuses a tools/call
-the policy does not classify, a client line it cannot parse that may name a
-safety* tool, a client line over 32 MiB, and a whole batch when a tools/call
-in it is refused. When the home cannot be loaded (before init, for example),
-every tools/call and every client line that cannot be parsed is refused.
+the policy does not classify, a tools/call whose receipt cannot be written
+(or that cannot be evaluated): what it cannot record, it does not run. It
+also refuses a client line it cannot parse that may name a safety* tool, a
+client line over 32 MiB, and a whole batch when a tools/call in it is
+refused. When the home cannot be loaded (before init, for example), every
+tools/call and every client line that cannot be parsed is refused.
 Allow tools with
 `praetore-mcp policy allow --id ID --server NAME --tool NAME`.
 
@@ -108,8 +126,9 @@ passed to the server unchanged (including any --help).
   --name SERVER server name used in policy rules and receipts
                 (default: the command's file name)
   --mode MODE   observe (default): record the decision and forward the call;
-                unclassified calls and client lines that cannot be checked
-                are still refused (see `praetore-mcp init --help`)
+                unclassified calls, calls whose receipt cannot be written
+                and client lines that cannot be checked are still refused
+                (see `praetore-mcp init --help`)
                 enforce: block DENY. REQUIRE_APPROVAL is not forwarded until
                 `praetore-mcp approve <id>` for that exact call
   --no-report   do not write the session report (same as `report = false`
@@ -136,6 +155,7 @@ terminates by that signal (no exit code).";
 
 const INSTALL_HELP: &str = "Usage: praetore-mcp install [--client claude-desktop|cursor|vscode|claude-code] [--config FILE]
                             [--dir DIR] [--mode observe|enforce] [--dry-run] [--yes]
+                            [--add NAME -- <command> [args...]]
 
 Rewrites the stdio servers of an MCP client config so they run through
 `praetore-mcp wrap`. A timestamped backup is written next to each file first.
@@ -157,6 +177,14 @@ CLAUDE_CONFIG_DIR is ignored.
   --mode MODE    mode passed to `wrap` (default observe)
   --dry-run      show the changes, write nothing
   --yes          do not ask for confirmation
+  --add NAME -- <command> [args...]
+                 add the stdio server <command> as NAME, already wrapped, to
+                 user scope (~/.claude.json, or --config FILE), then wrap the
+                 other servers as usual. Needs --client claude-code. A NAME
+                 that already runs this exact command is left as it is; a
+                 NAME that runs anything else is refused (exit 1) and the
+                 file is not modified. `uninstall` leaves the server in
+                 place, unwrapped.
 
 Exit code: 0 on success or nothing to do, 1 if a config could not be read,
 parsed or written, or was not confirmed, 2 on a usage error.";
@@ -175,6 +203,47 @@ mcpServers value is rewritten.
 
 Exit code: 0 on success or nothing to do, 1 if a config could not be read,
 parsed or written, or was not confirmed, 2 on a usage error.";
+
+const DOCTOR_HELP: &str =
+    "Usage: praetore-mcp doctor [--dir DIR] [--client claude-code] [--project PATH]
+                           [--claude-config FILE] [--mode observe|enforce]
+
+Checks, for one project, which definition Claude Code runs for each server
+the policy of DIR governs, and whether that definition is `wrap` for this
+home and mode. The servers checked are the distinct `target` values of the
+rules in DIR/policy.json plus every entry wrapped for DIR in any scope.
+
+Claude Code keeps a server name in up to four places and runs the whole
+entry from the highest one, nothing is merged: managed-mcp.json
+(/Library/Application Support/ClaudeCode/ on macOS, /etc/claude-code/ on
+Linux; when it exists, only its servers load), local scope
+(projects[\"<project>\"].mcpServers in ~/.claude.json), project scope
+(<project>/.mcp.json, once approved: enabledMcpjsonServers or
+enableAllProjectMcpServers in the project's state in ~/.claude.json or in
+~/.claude/settings.json, <project>/.claude/settings.json or
+settings.local.json; disabledMcpjsonServers rejects it), then user scope
+(mcpServers in ~/.claude.json). `install` wraps user and project scope
+only, so a raw entry above a wrapped one runs the server with no policy
+and no receipt while `verify` still passes.
+
+One line per server: OK (the winner is a wrap for DIR, this mode and this
+name), FAIL (a raw definition, a wrap for another home, mode or name, or
+no definition) or WARN (a raw definition below the winner, a project
+entry not approved yet, enableAllProjectMcpServers). Every FAIL ends with
+the command that fixes it (`claude mcp remove NAME -s SCOPE`, or install).
+doctor reads files and writes nothing.
+
+  --dir DIR            home whose policy is checked (default $PRAETORE_MCP_HOME,
+                       then ~/.praetore/mcp)
+  --client NAME        claude-code (the only client in this version)
+  --project PATH       the project directory (default: the current directory)
+  --claude-config FILE the ~/.claude.json to read (default ~/.claude.json;
+                       CLAUDE_CONFIG_DIR is not followed)
+  --mode MODE          the mode the wraps must have (default observe)
+
+Exit code: 0 when every server's winning definition is a wrap for DIR and
+MODE, 1 when one is raw, wrapped for another home, mode or name, or not
+defined, 2 on a usage error or a file that is not strict JSON.";
 
 const RECEIPTS_HELP: &str = "Usage: praetore-mcp receipts [--dir DIR] [--tail N]
 
@@ -287,6 +356,46 @@ Any local process of any user can open the page and read what it shows
 Exit code: 2 on a usage error or if the port cannot be opened; otherwise it
 runs until stopped.";
 
+const SERVICE_HELP: &str =
+    "Usage: praetore-mcp service install   [--dir DIR] [--port N] [--dry-run] [--yes]
+       praetore-mcp service uninstall [--dry-run] [--yes]
+       praetore-mcp service status    [--dir DIR] [--port N]
+
+macOS only. Keeps the dashboard running for your user without a terminal:
+`install` writes a launchd agent (~/Library/LaunchAgents/praetore-mcp.dashboard.plist)
+that runs this binary's `dashboard --dir DIR --port N`, and starts it. It
+starts again at each login, and after a crash. The page is then always at
+http://127.0.0.1:N/. The agent can run nothing but the read-only dashboard.
+
+While it is installed, any local process of any user can open the page and
+read what it shows (tool names and arguments included), at any time and not
+only while you look at it. `uninstall` stops it and removes the file.
+
+No head is given to the dashboard it runs, so the page shows verify's
+UNANCHORED level; run `dashboard` in a terminal with the two heads to
+compare with them.
+
+  --dir DIR   home directory (default $PRAETORE_MCP_HOME, then ~/.praetore/mcp)
+  --port N    TCP port on 127.0.0.1 (default 8787; not 0)
+  --dry-run   print what would be done and do nothing
+  --yes       do not ask before writing or removing the file
+
+`install` and `uninstall` ask before they change anything when stdin is a
+terminal; without a terminal they need --yes. Installing again with the
+same DIR and N changes nothing. With another DIR, N or binary, the running
+agent is stopped and replaced.
+
+`install` reports success only after the page answers. If the port is
+already in use, if launchd refuses, or if the page does not answer within
+about ten seconds, it stops the agent, removes the file and says why.
+macOS can hold a program kept in Desktop, Documents or Downloads: keep the
+binary elsewhere (the install guide uses ~/.local/bin).
+
+Exit code: 0 on success, and for `status` when the agent is installed for
+this DIR and N, loaded, and the page answers; 1 when `status` finds
+anything else, or the change was not confirmed; 2 on a usage error, on
+another system, or if the agent could not be started.";
+
 const REPORT_HELP: &str = "Usage: praetore-mcp report [--dir DIR] [--session ID | --last]
 
 Writes a new report of one `wrap` session from the journal as it is now:
@@ -326,19 +435,36 @@ const POLICY_HELP: &str = "Usage:
   praetore-mcp policy list   [--dir DIR]
   praetore-mcp policy check  [--dir DIR]
   praetore-mcp policy coverage [--dir DIR] [--server NAME] -- <command> [args...]
+  praetore-mcp policy suggest  [--dir DIR] [--server NAME] [--apply] [--yes]
+                         -- <command> [args...]
   praetore-mcp policy deny|require-approval|allow --id ID [--server NAME] [--tool NAME]
                          [--arg-exact KEY=VALUE]... [--arg-path-prefix KEY=/abs/path]...
-                         [--arg-prefix KEY=VALUE]... [--any-tool] [--dir DIR]
+                         [--arg-prefix KEY=VALUE]... [--detect NAME]... [--any-tool]
+                         [--result] [--dir DIR]
+  praetore-mcp policy inspect-results [--dir DIR]
   praetore-mcp policy remove --id ID [--dir DIR]
+
+`policy inspect-results` turns response inspection on: it declares the
+action type mcp.tools/result and adds allow-tool-results and the
+detect-result-* DENY rules it lacks. From then on wrap evaluates the
+server's response to every forwarded call, journals a receipt for it and,
+in enforce, replaces a denied response with a tool error.
 
 Reads and edits DIR/policy.json. Every change is re-validated and a backup is
 written first. Running MCP clients must be restarted to load a change.
+--detect NAME: the rule matches only when that content detector fired
+(secret, credential_path, prompt_injection, exfiltration, piped_exec).
+--result: the rule decides on the server's response to a forwarded call
+instead of the call (deny or allow only; --arg-* is refused there). On a
+home that did not inspect responses, it also adds what `policy
+inspect-results` adds.
 --arg-path-prefix: `wrap` resolves the argument through the filesystem first;
 a value that does not resolve to itself (a symlink, `.`/`..`, a missing parent)
 or is ambiguous (case or Unicode normalization) matches every
 DENY/REQUIRE_APPROVAL path rule on that key and no ALLOW path rule.
-`policy deny|require-approval|allow` and `policy check` resolve each prefix
-and warn when it resolves to another path: write resolved prefixes.
+`policy deny|require-approval|allow` write a prefix that exists and resolves
+to another path as the resolved path, and say so. `policy check` warns about
+such a prefix in a policy edited by hand.
 
 `policy coverage` starts the MCP server given after `--`, sends initialize
 and tools/list (no tools/call), closes it, and prints for each tool what the
@@ -347,10 +473,26 @@ depends on an argument. Tools allowed only by an allow-all rule are listed
 apart. --server is the name `wrap --name` uses (default: the command's file
 name). It writes nothing under DIR.
 
-Exit code: 0 on success, 1 if `check` finds an invalid policy or engine or
-`coverage` finds a tool allowed only by an allow-all rule, 2 on a usage
-error, a rejected change, or a server that cannot be started or does not
-answer.";
+`policy suggest` starts the MCP server the same way (no tools/call) and
+proposes a first rule for each tool that has none: ALLOW for a tool that
+only shows signs of reading, REQUIRE_APPROVAL for a tool with any sign that
+it changes, sends or runs something, and no rule (default deny) for a tool
+with no sign either way. The signs are the words of the tool's name and the
+MCP annotations readOnlyHint and destructiveHint, which the server writes
+about itself. They are not a review of what a tool does. Any sign of a
+change wins over every sign of reading, so a server cannot get a tool
+allowed by calling it read-only when its name says otherwise. A tool the
+policy already decides, and a safety* tool, are left as they are. Without
+--apply it writes nothing. With --apply it prints the same table, asks
+before it writes (--yes to skip the question; needed without a terminal)
+and adds the rules as one change, named suggested-SERVER-TOOL. In observe
+mode a REQUIRE_APPROVAL rule holds nothing: the receipt says enforce would
+ask.
+
+Exit code: 0 on success, 1 if `check` finds an invalid policy or engine,
+`coverage` finds a tool allowed only by an allow-all rule, or `suggest
+--apply` was not confirmed, 2 on a usage error, a rejected change, or a
+server that cannot be started or does not answer.";
 
 fn help_for(command: &str) -> Option<&'static str> {
     Some(match command {
@@ -358,9 +500,11 @@ fn help_for(command: &str) -> Option<&'static str> {
         "wrap" => WRAP_HELP,
         "install" => INSTALL_HELP,
         "uninstall" => UNINSTALL_HELP,
+        "doctor" => DOCTOR_HELP,
         "receipts" => RECEIPTS_HELP,
         "verify" => VERIFY_HELP,
         "dashboard" => DASHBOARD_HELP,
+        "service" => SERVICE_HELP,
         "report" => REPORT_HELP,
         "approvals" => APPROVALS_HELP,
         "approve" => APPROVE_HELP,
@@ -470,9 +614,11 @@ pub fn run(args: &[String]) -> i32 {
         "wrap" => cmd_wrap(rest),
         "install" => cmd_install(rest, false),
         "uninstall" => cmd_install(rest, true),
+        "doctor" => cmd_doctor(rest),
         "receipts" => cmd_receipts(rest),
         "verify" => cmd_verify(rest),
         "dashboard" => cmd_dashboard(rest),
+        "service" => cmd_service(rest),
         "report" => cmd_report(rest),
         "approvals" => cmd_approvals(rest),
         "approve" => cmd_decide(rest, crate::approvals::HumanOutcome::Approve),
@@ -530,7 +676,7 @@ fn cmd_init(args: &[String]) -> Result<i32, String> {
             println!("    {}", home.approver_pin().shown());
             println!("  signed authority: {}", home.authority().shown());
             println!(
-                "  policy (v2, no rules: default deny): {}",
+                "  policy (v2, no ALLOW rule: default deny; content detector rules): {}",
                 home.policy().shown()
             );
             println!("  receipts journal: {}", home.receipts_dir().shown());
@@ -540,8 +686,8 @@ fn cmd_init(args: &[String]) -> Result<i32, String> {
                 "  In enforce mode every tools/call is denied unless a rule allows it. Observe"
             );
             println!("  mode records a DENY and forwards the call, but it still refuses calls the");
-            println!("  policy does not classify and client lines it cannot check (see");
-            println!("  `init --help`). To allow a tool:");
+            println!("  policy does not classify, calls whose receipt cannot be written and");
+            println!("  client lines it cannot check (see `init --help`). To allow a tool:");
             let program = crate::commands::program();
             let dir = dir_suffix(&home);
             println!("    {program} policy allow --id ID --server NAME --tool NAME{dir}");
@@ -673,9 +819,9 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
     let with_value: &[&str] = if uninstall {
         &["--client", "--config"]
     } else {
-        &["--client", "--config", "--dir", "--mode"]
+        &["--client", "--config", "--dir", "--mode", "--add"]
     };
-    let parsed = parse(args, with_value, &["--dry-run", "--yes"], false)?;
+    let parsed = parse(args, with_value, &["--dry-run", "--yes"], !uninstall)?;
     let dry_run = parsed.flag("--dry-run");
     let client = parsed
         .value("--client")
@@ -683,6 +829,26 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
             Client::parse(c).ok_or_else(|| format!("unknown client {c:?} ({})", Client::NAMES))
         })
         .transpose()?;
+    let add = match (parsed.value("--add"), parsed.rest.split_first()) {
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err("`-- <command>` needs --add NAME: the name of the server to add".into());
+        }
+        (Some(_), None) => return Err("--add NAME needs `-- <command> [args...]`".into()),
+        (Some(_), Some(_)) if client != Some(Client::ClaudeCode) => {
+            return Err("--add needs --client claude-code".into());
+        }
+        (Some(name), Some(_)) if !valid_server_name(name) => {
+            return Err(format!(
+                "invalid server name {name:?} (1-128 printable characters, not starting with '-')"
+            ));
+        }
+        (Some(name), Some((command, command_args))) => Some(install::NewServer {
+            name: name.to_owned(),
+            command: command.clone(),
+            args: command_args.to_vec(),
+        }),
+    };
 
     // `install --client claude-code` creates `~/.claude.json` when it is
     // missing, so the `mcpServers` key exists. Only with that explicit
@@ -740,14 +906,8 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
                 ));
             }
         }
-        let exe = std::env::current_exe()
-            .and_then(|exe| exe.canonicalize())
-            .map_err(|e| format!("cannot locate the praetore-mcp executable: {e}"))?;
         Some(WrapTarget {
-            exe: install::strip_verbatim_prefix(
-                exe.to_str()
-                    .ok_or("praetore-mcp executable path is not UTF-8")?,
-            ),
+            exe: install::running_exe()?,
             dir: install::strip_verbatim_prefix(
                 home.root
                     .to_str()
@@ -757,6 +917,11 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
         })
     };
 
+    // The server of `--add` goes to one file: --config, or user scope.
+    let add_path = parsed
+        .value("--config")
+        .map(PathBuf::from)
+        .or(creatable.clone());
     let mut code = 0;
     let mut not_governed = 0usize;
     for (client, path) in targets {
@@ -786,10 +951,26 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
                 continue;
             }
         };
+        let added = match &add {
+            Some(server) if add_path.as_ref() == Some(&path) => {
+                match install::add_server(&mut doc, client, server) {
+                    Ok(change) => change,
+                    Err(error) => {
+                        eprintln!("praetore-mcp: {}: {error}; file NOT modified", path.shown());
+                        code = 1;
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
         let mut changes = match &wrap_target {
             Some(target) => install::wrap_config(&mut doc, client, target),
             None => install::unwrap_config(&mut doc, client),
         };
+        if let Some(added) = added {
+            changes.insert(0, added);
+        }
         if wrap_target.is_some()
             && client == Client::ClaudeCode
             && let Some(created) = install::ensure_servers_key(&mut doc, client)
@@ -876,6 +1057,152 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
     Ok(code)
 }
 
+/// A strict JSON document, or `None` for a file that does not exist. An
+/// unreadable or malformed file is a usage-level error (exit 2): doctor
+/// cannot say what Claude Code runs without it.
+fn read_json_file(path: &Path) -> Result<Option<JsonValue>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.shown())),
+    };
+    JsonValue::parse(&text)
+        .map(Some)
+        .map_err(|error| format!("{} is not strict JSON ({error})", path.shown()))
+}
+
+fn read_json_at(path: PathBuf) -> Result<Option<(PathBuf, JsonValue)>, String> {
+    Ok(read_json_file(&path)?.map(|doc| (path, doc)))
+}
+
+fn cmd_doctor(args: &[String]) -> Result<i32, String> {
+    use crate::doctor::{self, ClaudeCodeConfig};
+    let parsed = parse(
+        args,
+        &[
+            "--dir",
+            "--client",
+            "--project",
+            "--claude-config",
+            "--mode",
+        ],
+        &[],
+        false,
+    )?;
+    if let Some(client) = parsed.value("--client")
+        && Client::parse(client) != Some(Client::ClaudeCode)
+    {
+        return Err(format!(
+            "doctor supports --client claude-code only in this version, got {client:?}"
+        ));
+    }
+    let home = parsed.home()?;
+    let mode = parsed.mode()?;
+    let policy = store::load_policy(&home)?;
+    let project = match parsed.value("--project") {
+        Some(path) => store::resolve_home(Some(Path::new(path)))?,
+        None => {
+            std::env::current_dir().map_err(|e| format!("cannot resolve current directory: {e}"))?
+        }
+    };
+    let project = project.canonicalize().unwrap_or(project);
+    let user_home = store::user_home();
+    let claude_config = match parsed.value("--claude-config") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
+                eprintln!(
+                    "praetore-mcp: warning: CLAUDE_CONFIG_DIR is set and is not followed; pass --claude-config FILE to read the .claude.json Claude Code uses"
+                );
+            }
+            user_home
+                .as_ref()
+                .map(|h| h.join(".claude.json"))
+                .ok_or("cannot determine the home directory; pass --claude-config FILE")?
+        }
+    };
+    let mut config = ClaudeCodeConfig {
+        managed: None,
+        user: read_json_at(claude_config)?,
+        project_file: read_json_at(project.join(".mcp.json"))?,
+        project: project.clone(),
+        settings: Vec::new(),
+    };
+    for path in doctor::managed_mcp_paths() {
+        if let Some(found) = read_json_at(path)? {
+            config.managed = Some(found);
+            break;
+        }
+    }
+    for path in doctor::settings_paths(user_home.as_deref(), &project) {
+        config.settings.extend(read_json_at(path)?);
+    }
+
+    let dir = install::strip_verbatim_prefix(
+        home.root
+            .to_str()
+            .ok_or("home directory path is not UTF-8")?,
+    );
+    let mut targets: BTreeMap<String, ()> = policy
+        .rules
+        .iter()
+        .filter_map(|rule| rule.target.clone())
+        .map(|target| (target, ()))
+        .collect();
+    targets.extend(config.wrapped_for(&dir).into_iter().map(|name| (name, ())));
+    let targets: std::collections::BTreeSet<String> = targets.into_keys().collect();
+
+    println!(
+        "doctor: client claude-code, home {} (mode {}), project {}",
+        home.root.shown(),
+        mode.as_str(),
+        project.shown()
+    );
+    let source = |file: &Option<(PathBuf, JsonValue)>| {
+        file.as_ref()
+            .map_or("none".to_owned(), |(path, _)| path.shown().to_string())
+    };
+    println!(
+        "sources: managed {}, user and local {}, project {}, settings {}",
+        source(&config.managed),
+        source(&config.user),
+        source(&config.project_file),
+        if config.settings.is_empty() {
+            "none".to_owned()
+        } else {
+            config
+                .settings
+                .iter()
+                .map(|(path, _)| path.shown().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
+    if targets.is_empty() {
+        println!(
+            "summary: 0 server(s): the policy has no rule with a target and no entry is wrapped for this home"
+        );
+        return Ok(0);
+    }
+    let expected = doctor::Expected {
+        exe: install::running_exe()?,
+        dir,
+        mode,
+    };
+    let commands = doctor::Commands {
+        program: crate::commands::program(),
+        dir_suffix: dir_suffix(&home),
+        mode,
+    };
+    let reports = doctor::diagnose(&config, &targets, &expected, &commands);
+    print!("{}", doctor::render(&reports, &config.enable_all_sources()));
+    Ok(if reports.iter().any(doctor::ServerReport::is_failure) {
+        1
+    } else {
+        0
+    })
+}
+
 fn cmd_receipts(args: &[String]) -> Result<i32, String> {
     let parsed = parse(args, &["--dir", "--tail"], &[], false)?;
     let tail = match parsed.value("--tail") {
@@ -903,6 +1230,13 @@ fn cmd_verify(args: &[String]) -> Result<i32, String> {
         false,
     )?;
     let home = parsed.home()?;
+    if !home.root.exists() {
+        return Err(format!(
+            "{} does not exist: this home is not initialized; run `{}`",
+            home.root.shown(),
+            crate::commands::command("init", &home.root)
+        ));
+    }
     crate::keypath::check_home_keys(&home)?;
     let report = receipts::verify_journal_with(
         &home,
@@ -999,18 +1333,12 @@ fn cmd_dashboard(args: &[String]) -> Result<i32, String> {
             .parse::<u16>()
             .map_err(|_| format!("--port must be a number from 0 to 65535, got {value:?}"))?,
     };
-    let expected_head = parsed.value("--expected-head");
-    if let Some(head) = expected_head
-        && praetore_core::journal_chain::ChainLink::from_hex(head).is_none()
-    {
-        return Err("--expected-head must be 64 lowercase hex characters".into());
-    }
-    let expected_approval_head = parsed.value("--expected-approval-head");
-    if let Some(head) = expected_approval_head
-        && !(head.len() == 64 && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    {
-        return Err("--expected-approval-head must be 64 lowercase hex characters".into());
-    }
+    // The heads `verify` accepts, `none` included, and its usage error.
+    let expected = receipts::ExpectedHeads {
+        receipts: parsed.value("--expected-head"),
+        approvals: parsed.value("--expected-approval-head"),
+    };
+    expected.check()?;
     let home = parsed.home()?;
     let listener = crate::dashboard::bind(port)?;
     let address = listener
@@ -1019,11 +1347,154 @@ fn cmd_dashboard(args: &[String]) -> Result<i32, String> {
     println!("praetore-mcp dashboard (read-only): http://{address}/");
     println!("home: {}", home.root.shown());
     println!("listening on 127.0.0.1 only; stop with Ctrl-C");
-    let expected = receipts::ExpectedHeads {
-        receipts: expected_head,
-        approvals: expected_approval_head,
-    };
     crate::dashboard::serve(&listener, &home, expected, None)?;
+    Ok(0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cmd_service(_args: &[String]) -> Result<i32, String> {
+    Err(
+        "service is available on macOS only in this version; run the dashboard in a terminal"
+            .into(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn cmd_service(args: &[String]) -> Result<i32, String> {
+    use crate::service::{
+        self, Applied, Launchd, LoopbackPage, OnDisk, Page, ServiceSpec, SystemLaunchd,
+    };
+    let (action, rest) = match args.split_first() {
+        Some((action, rest)) if ["install", "uninstall", "status"].contains(&action.as_str()) => {
+            (action.as_str(), rest)
+        }
+        _ => return Err("service needs one of: install, uninstall, status".into()),
+    };
+    let parsed = parse(rest, &["--dir", "--port"], &["--dry-run", "--yes"], false)?;
+    let user_home = store::user_home().ok_or("cannot determine the home directory of this user")?;
+    let agents = user_home.join("Library").join("LaunchAgents");
+    let file = service::plist_file(&agents);
+    let launchd = SystemLaunchd::for_this_user();
+    let dry_run = parsed.flag("--dry-run");
+
+    if action == "uninstall" {
+        let loaded = launchd.loaded()?;
+        if !loaded && !file.exists() {
+            println!("the dashboard service is not installed");
+            return Ok(0);
+        }
+        println!(
+            "would stop the dashboard service ({}) and remove {}",
+            if loaded { "loaded" } else { "not loaded" },
+            file.shown()
+        );
+        if dry_run {
+            println!("dry run: nothing changed");
+            return Ok(0);
+        }
+        if !confirm(&file, parsed.flag("--yes")) {
+            return Ok(1);
+        }
+        service::uninstall(&agents, &launchd)?;
+        println!("stopped and removed {}", file.shown());
+        return Ok(0);
+    }
+
+    let home = parsed.home()?;
+    if !home.is_initialized() {
+        return Err(format!(
+            "{} is not initialized; run `{}`",
+            home.root.shown(),
+            crate::commands::command("init", &home.root)
+        ));
+    }
+    let port = match parsed.value("--port") {
+        None => crate::dashboard::DEFAULT_PORT,
+        Some(value) => value
+            .parse::<u16>()
+            .map_err(|_| format!("--port must be a number from 1 to 65535, got {value:?}"))?,
+    };
+    let root = home
+        .root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", home.root.shown()))?;
+    let spec = ServiceSpec::new(
+        Path::new(&install::running_exe()?),
+        &root,
+        port,
+        &user_home
+            .join("Library")
+            .join("Logs")
+            .join("praetore-mcp-dashboard.log"),
+    )?;
+
+    if action == "status" {
+        let on_disk = service::on_disk(&agents, &spec)?;
+        let loaded = launchd.loaded()?;
+        println!(
+            "{}: {}",
+            file.shown(),
+            match on_disk {
+                OnDisk::Absent => "not installed",
+                OnDisk::Current => "installed for this home, port and binary",
+                OnDisk::Different => "installed for another home, port or binary",
+            }
+        );
+        println!("launchd: {}", if loaded { "loaded" } else { "not loaded" });
+        let answers = LoopbackPage.answers(port);
+        println!(
+            "{}: {}",
+            spec.url(),
+            if answers {
+                "answers"
+            } else {
+                "does not answer"
+            }
+        );
+        return Ok(if on_disk == OnDisk::Current && loaded && answers {
+            0
+        } else {
+            1
+        });
+    }
+
+    let planned = service::plan(&agents, &spec, &launchd, &LoopbackPage)?;
+    if planned == Applied::Unchanged {
+        println!(
+            "the dashboard service is already installed and loaded: {}",
+            spec.url()
+        );
+        return Ok(0);
+    }
+    println!(
+        "{} {}",
+        match planned {
+            Applied::Installed => "would write",
+            Applied::Replaced => "would stop the running service and replace",
+            Applied::Started | Applied::Unchanged => "would start the service from",
+        },
+        file.shown()
+    );
+    println!("  runs: {}", spec.program_arguments().join(" "));
+    println!("  log:  {}", spec.log());
+    println!("  at every login, and after a crash, until `service uninstall`");
+    println!(
+        "  while installed, any local process can read the page at {}",
+        spec.url()
+    );
+    if dry_run {
+        println!("dry run: nothing changed");
+        return Ok(0);
+    }
+    if !confirm(&file, parsed.flag("--yes")) {
+        return Ok(1);
+    }
+    service::install(&agents, &spec, &launchd, &LoopbackPage)?;
+    println!("the dashboard service is running: {}", spec.url());
+    println!(
+        "to remove it: {} service uninstall",
+        crate::commands::program()
+    );
     Ok(0)
 }
 
@@ -1290,7 +1761,7 @@ fn save_policy(home: &Home, original: &str, updated: &str) -> Result<(), String>
     Ok(())
 }
 
-fn cmd_policy(args: &[String]) -> Result<i32, String> {
+pub(crate) fn cmd_policy(args: &[String]) -> Result<i32, String> {
     use crate::policy::{self, ArgOperator, RuleSpec};
     let Some((sub, rest)) = args.split_first() else {
         return Err(format!("policy needs a subcommand\n\n{USAGE}"));
@@ -1333,24 +1804,21 @@ fn cmd_policy(args: &[String]) -> Result<i32, String> {
                     for warning in &warnings {
                         println!("warning: {warning}");
                     }
-                    let dotted = policy::literal_dotted_argument_rules(&parsed_policy);
-                    if !dotted.is_empty() {
-                        println!(
-                            "INVALID: {} argument condition(s) use arguments.<a.b>, which matches a literal top-level key the caller controls, not a nested field. Nested fields are not supported, and enforce mode will not load this policy.",
-                            dotted.len()
-                        );
+                    let refusals = policy::enforce_refusals(&parsed_policy);
+                    for refusal in &refusals {
+                        println!("INVALID: {refusal}; enforce mode will not load this policy.");
                     }
                     // Build the same engine `wrap` builds, so key/pin/policy
                     // problems surface here instead of as refused calls.
-                    // Observe still loads a dotted key (the check above is
-                    // what fails the command). Enforce refuses it in Gate::load.
+                    // Observe still loads a refused condition (the check above
+                    // is what fails the command). Enforce refuses it in Gate::load.
                     let engine = if home.is_initialized() {
                         crate::gate::Gate::load(&home, Mode::Observe).map(|_| ())
                     } else {
                         Err(format!("{} is not initialized", home.root.shown()))
                     };
                     match engine {
-                        Ok(()) if dotted.is_empty() => {
+                        Ok(()) if refusals.is_empty() => {
                             println!(
                                 "OK {} policy {} v{}: {} rule(s), digest {digest}, {} warning(s); HighAssurance engine starts",
                                 path.shown(),
@@ -1404,6 +1872,77 @@ fn cmd_policy(args: &[String]) -> Result<i32, String> {
                 0
             });
         }
+        "suggest" => {
+            let parsed = parse(rest, &["--dir", "--server"], &["--apply", "--yes"], true)?;
+            let Some((command, command_args)) = parsed.rest.split_first() else {
+                return Err("policy suggest needs `-- <command> [args...]`".into());
+            };
+            let server = parsed
+                .value("--server")
+                .map_or_else(|| default_server_name(command), str::to_owned);
+            if !valid_server_name(&server) {
+                return Err(format!(
+                    "invalid server name {server:?} (1-128 printable characters, not starting with '-')"
+                ));
+            }
+            let home = parsed.home()?;
+            let tools = crate::coverage::list_tool_infos(command, command_args)?;
+            let apply = parsed.flag("--apply");
+            // Held from the read to the write, so the rules are computed
+            // from the policy they are added to.
+            let _lock = apply.then(|| PolicyLock::acquire(&home)).transpose()?;
+            let (original, current) = read_policy(&home)?;
+            let suggestions = crate::suggest::suggest(&current, &server, &tools)?;
+            print!("{}", crate::suggest::render(&server, &suggestions));
+            let rules = crate::suggest::rules(&suggestions);
+            if !apply {
+                if !rules.is_empty() {
+                    println!(
+                        "to add these {} rule(s): the same command with --apply",
+                        rules.len()
+                    );
+                }
+                // Read only: no restart reminder.
+                return Ok(0);
+            }
+            if rules.is_empty() {
+                println!("nothing to add");
+                return Ok(0);
+            }
+            if !confirm(&home.policy(), parsed.flag("--yes")) {
+                return Ok(1);
+            }
+            let count = rules.len();
+            let updated = policy::add_rules(&current, rules)?;
+            save_policy(&home, &original, &updated)?;
+            println!("added {count} suggested rule(s)");
+            0
+        }
+        "inspect-results" => {
+            let parsed = parse(rest, &["--dir"], &[], false)?;
+            let home = parsed.home()?;
+            let _lock = PolicyLock::acquire(&home)?;
+            let (original, current) = read_policy(&home)?;
+            let missing: Vec<_> = policy::result_rules()
+                .into_iter()
+                .filter(|rule| !current.rules.iter().any(|r| r.id == rule.id))
+                .collect();
+            if missing.is_empty()
+                && current
+                    .action_classes
+                    .contains_key(crate::store::RESULT_ACTION_TYPE)
+            {
+                println!("server responses are already inspected; nothing to add");
+                return Ok(0);
+            }
+            let count = missing.len();
+            let updated = policy::add_rules_with_results(&current, missing)?;
+            save_policy(&home, &original, &updated)?;
+            println!(
+                "server responses are now inspected: added {count} rule(s) (allow-tool-results, detect-result-*)"
+            );
+            0
+        }
         "remove" => {
             let parsed = parse(rest, &["--dir", "--id"], &[], false)?;
             let id = parsed.value("--id").ok_or("policy remove needs --id")?;
@@ -1418,26 +1957,52 @@ fn cmd_policy(args: &[String]) -> Result<i32, String> {
         effect_name => {
             let Some(effect) = policy::parse_effect(effect_name) else {
                 return Err(format!(
-                    "unknown policy subcommand {effect_name:?} (list, check, coverage, deny, require-approval, allow, remove)"
+                    "unknown policy subcommand {effect_name:?} (list, check, coverage, suggest, inspect-results, deny, require-approval, allow, remove)"
                 ));
             };
             let parsed = parse_multi(
                 rest,
                 &["--dir", "--id", "--server", "--tool"],
-                &["--arg-exact", "--arg-path-prefix", "--arg-prefix"],
-                &["--any-tool"],
+                &[
+                    "--arg-exact",
+                    "--arg-path-prefix",
+                    "--arg-prefix",
+                    "--detect",
+                ],
+                &["--any-tool", "--result"],
                 false,
             )?;
             let mut conditions = Vec::new();
+            let mut detect = Vec::new();
             for (flag, value) in &parsed.multi {
+                if flag == "--detect" {
+                    detect.push(crate::detect::Detector::parse(value).ok_or_else(|| {
+                        format!(
+                            "unknown detector {value:?} (known: {})",
+                            crate::detect::Detector::names()
+                        )
+                    })?);
+                    continue;
+                }
                 let operator = match flag.as_str() {
                     "--arg-exact" => ArgOperator::Exact,
                     "--arg-path-prefix" => ArgOperator::PathPrefix,
                     _ => ArgOperator::Prefix,
                 };
-                conditions.push(policy::parse_arg(value, operator)?);
+                let mut condition = policy::parse_arg(value, operator)?;
+                if let Some((given, resolved)) = policy::resolve_prefix(&mut condition) {
+                    println!(
+                        "note: path prefix {given:?} goes through a symlink and resolves to {resolved:?}; the rule is written with {resolved:?}, the spelling `wrap` compares arguments with"
+                    );
+                }
+                conditions.push(condition);
             }
             let spec = RuleSpec {
+                stage: if parsed.flag("--result") {
+                    policy::Stage::Result
+                } else {
+                    policy::Stage::Call
+                },
                 id: parsed
                     .value("--id")
                     .ok_or("policy rules need --id")?
@@ -1445,6 +2010,7 @@ fn cmd_policy(args: &[String]) -> Result<i32, String> {
                 server: parsed.value("--server").map(str::to_owned),
                 tool: parsed.value("--tool").map(str::to_owned),
                 args: conditions,
+                detect,
                 any_tool: parsed.flag("--any-tool"),
             };
             let rule = policy::build_rule(effect, &spec)?;
@@ -1454,6 +2020,15 @@ fn cmd_policy(args: &[String]) -> Result<i32, String> {
             let updated = policy::add_rule(&current, rule)?;
             save_policy(&home, &original, &updated)?;
             println!("added {effect_name} rule {:?}", spec.id);
+            if spec.stage == policy::Stage::Result
+                && !current
+                    .action_classes
+                    .contains_key(crate::store::RESULT_ACTION_TYPE)
+            {
+                println!(
+                    "server responses are now inspected: added allow-tool-results and the detect-result-* rules"
+                );
+            }
             if let Ok(saved) = praetore_core::Policy::from_json(&updated) {
                 let rule_tag = format!("rule {:?}:", spec.id);
                 let program = crate::commands::program();
@@ -1472,4 +2047,36 @@ fn cmd_policy(args: &[String]) -> Result<i32, String> {
     };
     println!("{}", policy::RESTART_REMINDER);
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every help text that lists what observe still refuses names a call
+    /// whose receipt cannot be written: observe does not run what it cannot
+    /// record (CHANGELOG, Breaking). Only reads the constants.
+    #[test]
+    fn the_help_lists_an_unrecordable_call_among_what_observe_refuses() {
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (name, text, phrase) in [
+            (
+                "USAGE",
+                USAGE,
+                "it still refuses unclassified calls, calls whose receipt cannot be written,",
+            ),
+            (
+                "INIT_HELP",
+                INIT_HELP,
+                "a tools/call whose receipt cannot be written (or that cannot be evaluated): what it cannot record, it does not run.",
+            ),
+            (
+                "WRAP_HELP",
+                WRAP_HELP,
+                "unclassified calls, calls whose receipt cannot be written and client lines that cannot be checked are still refused",
+            ),
+        ] {
+            assert!(words(text).contains(phrase), "{name}: {}", words(text));
+        }
+    }
 }
