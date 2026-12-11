@@ -172,6 +172,14 @@ jobs:
           output="$(cargo test --locked -p praetore-mcp --test journal_verified_line -- --nocapture 2>&1)" || { echo "$output"; exit 1; }
           echo "$output"
           grep -q "test result: ok\. 4 passed" <<<"$output" || { echo "::error::expected the 4 tests of tests/journal_verified_line.rs to run and pass"; exit 1; }
+      # Reads the commands from crates/praetore-mcp/README.md. The count is
+      # pinned: a renamed, removed or ignored test fails the step.
+      - name: Claude Code quickstart of the README runs as written (output shown)
+        run: |
+          set -euo pipefail
+          output="$(cargo test --locked -p praetore-mcp --test quickstart -- --nocapture 2>&1)" || { echo "$output"; exit 1; }
+          echo "$output"
+          grep -q "test result: ok\. 2 passed" <<<"$output" || { echo "::error::expected the 2 tests of tests/quickstart.rs to run and pass"; exit 1; }
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # A new Expiry::at() call without #[expect] must fail clippy in this
       # job's environment. tests/lint_guard.rs reads sources and config
@@ -244,30 +252,6 @@ jobs:
             echo "::error::set 04 verified against the head of set 05"; exit 1
           fi
 
-  macos:
-    name: macOS workspace link
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - run: cargo build --workspace --locked
-      - run: cargo test -p praetore-python --locked
-      - name: T-013B confinement tests (macOS portable walk)
-        run: cargo test --locked -p praetore-sandbox-fs -- --nocapture
-      # The hook's replay store checks extended ACLs only on macOS (FFI to
-      # acl_get_link_np): its tests must run here, and the ACL cases must
-      # not be skipped.
-      - name: Claude Code hook tests (macOS, ACL checks)
-        run: |
-          set -euo pipefail
-          output="$(cargo test --manifest-path examples/claude-code-hook/Cargo.toml --locked -- --nocapture 2>&1)" || { echo "$output"; exit 1; }
-          echo "$output"
-          grep -Eq "test result: ok\. [0-9]+ passed; 0 failed" <<<"$output" || { echo "::error::the hook tests failed"; exit 1; }
-          for case in acl state-acl; do
-            grep -q "replay store case $case: denied: .*extended ACL entries" <<<"$output" || { echo "::error::ACL case $case did not run"; exit 1; }
-          done
-          grep -q "acl check on macOS: none, entry, removed: ok" <<<"$output" || { echo "::error::the real ACL check test did not run"; exit 1; }
-
   verifier-features:
     name: Offline verifiers build without receipt signing
     runs-on: ubuntu-latest
@@ -310,10 +294,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      # Reads only the lockfile: nothing is installed and no script runs.
+      - name: Audit every tracked package-lock.json
+        run: |
+          set -euo pipefail
+          locks="$(git ls-files '*package-lock.json')"
+          test -n "$locks" || { echo "no tracked package-lock.json found; the audit would check nothing" >&2; exit 1; }
+          status=0
+          for lock in $locks; do
+            dir="$(dirname "$lock")"
+            echo "::group::npm audit --package-lock-only --prefix $dir"
+            npm audit --audit-level=low --package-lock-only --ignore-scripts --prefix "$dir" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - run: cargo install cargo-audit --version 0.22.2 --locked
-      - run: cargo audit
-      - run: cargo audit --file fuzz/Cargo.lock
+      - name: Audit every tracked Cargo.lock
+        run: |
+          set -euo pipefail
+          locks="$(git ls-files '*Cargo.lock')"
+          test -n "$locks" || { echo "no tracked Cargo.lock found; the audit would check nothing" >&2; exit 1; }
+          status=0
+          for lock in $locks; do
+            echo "::group::cargo audit --file $lock"
+            cargo audit --file "$lock" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   fuzz-smoke:
     name: Fuzz smoke
@@ -777,7 +788,7 @@ jobs:
           if-no-files-found: error
 
   actions-pinned:
-    name: Actions pinned by commit SHA
+    name: Workflow checks (actions pinned, one macOS runner)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -785,6 +796,8 @@ jobs:
           persist-credentials: false
       - run: scripts/test-check-actions-pinned.sh
       - run: scripts/check-actions-pinned.sh
+      - run: scripts/test-check-macos-runners.sh
+      - run: scripts/check-macos-runners.sh
 
   mcp-binaries:
     name: praetore-mcp ${{ matrix.target }} build and package
@@ -794,11 +807,6 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - os: macos-15
-            target: aarch64-apple-darwin
-          # Cross-built on Apple silicon.
-          - os: macos-15
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     # Builds, packages and checksums the binary before anything else runs:
     # this job installs no Node tooling. The smoke test runs in mcp-smoke,
@@ -809,10 +817,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --locked --package praetore-mcp --target ${{ matrix.target }}
-      # The version check runs the x86_64 binary on Apple silicon.
-      - name: Install Rosetta 2 for the x86_64 version check
-        if: matrix.target == 'x86_64-apple-darwin'
-        run: softwareupdate --install-rosetta --agree-to-license
       - name: Show binary architecture
         run: file target/${{ matrix.target }}/release/praetore-mcp
       # The version the binary prints (and writes in its session reports)
@@ -858,11 +862,6 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - os: macos-15
-            target: aarch64-apple-darwin
-          # Runs under Rosetta 2 on Apple silicon.
-          - os: macos-15
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     # Tests the archive mcp-binaries uploaded, after checking its .sha256.
     # Uploads nothing: the release uses the archives from mcp-binaries.
@@ -885,9 +884,6 @@ jobs:
           mkdir ../mcp-smoke-bin
           tar -C ../mcp-smoke-bin -xzf "${name}.tar.gz"
           echo "MCP_BINARY=${GITHUB_WORKSPACE}/mcp-smoke-bin/${name}/praetore-mcp" >> "$GITHUB_ENV"
-      - name: Install Rosetta 2 for the x86_64 smoke test
-        if: matrix.target == 'x86_64-apple-darwin'
-        run: softwareupdate --install-rosetta --agree-to-license
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -914,59 +910,81 @@ jobs:
       - name: Receipts of the packaged binary verified by praetore-verify
         run: python3 -I scripts/mcp-receipt-e2e.py "$MCP_BINARY" target/debug/praetore-verify
 
-  verify-binaries:
-    name: praetore-verify ${{ matrix.target }} build, package and smoke
-    # praetore-verify for the platforms the release does not cover with the
-    # Linux x86_64 binary that release-integrity builds. A client on Apple
-    # silicon checks receipts with this archive.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
+  macos:
+    name: macOS build, package and smoke
+    # The only macOS job (scripts/check-macos-runners.sh). Hosted macOS arm64
+    # runners are capacity constrained: a job that gets no runner is
+    # cancelled after about 15 minutes, so each macOS job is one more chance
+    # for the run to fail without running a step.
+    #
+    # Order: the archives are built, packaged and uploaded before any test
+    # or Node tooling runs in this job, so nothing installed later can change
+    # what the release uses (scripts/check-macos-runners.sh checks it).
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # The x86_64 binaries run on Apple silicon: version check and smoke.
+      - name: Install Rosetta 2
+        run: softwareupdate --install-rosetta --agree-to-license
+      # x86_64 is cross-built on Apple silicon.
+      - run: cargo build --release --locked --package praetore-mcp --target aarch64-apple-darwin
+      - run: cargo build --release --locked --package praetore-mcp --target x86_64-apple-darwin
       # --target before --package: scripts/test-check-test-hooks-feature.sh
       # edits the release build line of release-integrity by its exact text,
       # which must stay unique. check-test-hooks-feature.sh still reads this
       # line like every other --release build.
-      - run: cargo build --release --locked --target ${{ matrix.target }} --package praetore-verify
-      - name: Package binary with its checksum
+      - run: cargo build --release --locked --target aarch64-apple-darwin --package praetore-verify
+      # The version the binary prints (and writes in its session reports)
+      # comes from crates/praetore-mcp/build_version.rs; the rules are in
+      # scripts/check-build-version.sh, tested first.
+      - name: Self-test of the build version check
+        run: scripts/test-check-build-version.sh
+      - name: Check, package and checksum praetore-mcp
+        shell: bash
+        run: |
+          set -euo pipefail
+          crate=$(cargo metadata --no-deps --format-version 1 --locked |
+            python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "praetore-mcp"))')
+          version="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then version="${GITHUB_SHA::12}"; fi
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            bin="target/${target}/release/praetore-mcp"
+            file "$bin"
+            scripts/check-build-version.sh "$bin" "${crate}" "${GITHUB_REF}" "${GITHUB_REF_NAME}"
+            name="praetore-mcp-${version}-${target}"
+            mkdir -p "mcp-assets/${name}"
+            cp "$bin" LICENSE NOTICE "mcp-assets/${name}/"
+            # No AppleDouble ._ entries from macOS extended attributes.
+            COPYFILE_DISABLE=1 tar -C mcp-assets -czf "mcp-assets/${name}.tar.gz" "${name}"
+            rm -rf "mcp-assets/${name}"
+            (cd mcp-assets && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256" && cat "${name}.tar.gz.sha256")
+          done
+      # The packaged binary, not the build tree: checksum, unpack, check the
+      # architecture, then verify the committed fixture and refuse a changed
+      # copy of it.
+      - name: Package praetore-verify and smoke test the package
         shell: bash
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then version="${GITHUB_SHA::12}"; fi
-          name="praetore-verify-${version}-${{ matrix.target }}"
+          name="praetore-verify-${version}-aarch64-apple-darwin"
           mkdir -p "verify-assets/${name}"
-          cp target/${{ matrix.target }}/release/praetore-verify "verify-assets/${name}/"
-          cp LICENSE NOTICE "verify-assets/${name}/"
+          cp target/aarch64-apple-darwin/release/praetore-verify LICENSE NOTICE "verify-assets/${name}/"
           # No AppleDouble ._ entries from macOS extended attributes.
           COPYFILE_DISABLE=1 tar -C verify-assets -czf "verify-assets/${name}.tar.gz" "${name}"
           rm -rf "verify-assets/${name}"
-          cd verify-assets
-          shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256"
-          cat "${name}.tar.gz.sha256"
-          echo "VERIFY_ARCHIVE=${name}" >> "$GITHUB_ENV"
-      # The packaged binary, not the build tree: checksum, unpack, check the
-      # architecture, then verify the committed fixture and refuse a changed
-      # copy of it.
-      - name: Smoke test of the packaged binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          (cd verify-assets && shasum -a 256 -c "${VERIFY_ARCHIVE}.tar.gz.sha256")
+          (cd verify-assets && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256" && cat "${name}.tar.gz.sha256")
+          (cd verify-assets && shasum -a 256 -c "${name}.tar.gz.sha256")
           work="$RUNNER_TEMP/verify-smoke"
           mkdir -p "$work"
-          tar -C "$work" -xzf "verify-assets/${VERIFY_ARCHIVE}.tar.gz"
-          bin="$work/${VERIFY_ARCHIVE}/praetore-verify"
+          tar -C "$work" -xzf "verify-assets/${name}.tar.gz"
+          bin="$work/${name}/praetore-verify"
           file "$bin"
           [[ "$(lipo -archs "$bin")" == "arm64" ]] || { echo "::error::$bin is not arm64 only"; exit 1; }
           pins=(--attester-pin examples/verify/attester-public-key.hex --issuer-pins examples/verify/issuer-pins.jsonl --require-intent)
@@ -985,11 +1003,71 @@ jobs:
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verify-${{ matrix.target }}
+          name: mcp-apple-darwin
+          path: |
+            mcp-assets/*.tar.gz
+            mcp-assets/*.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-aarch64-apple-darwin
           path: |
             verify-assets/*.tar.gz
             verify-assets/*.tar.gz.sha256
           if-no-files-found: error
+      # From here on nothing this job runs reaches the release: the archives
+      # are uploaded above.
+      - run: cargo build --workspace --locked
+      - run: cargo test -p praetore-python --locked
+      - name: T-013B confinement tests (macOS portable walk)
+        run: cargo test --locked -p praetore-sandbox-fs -- --nocapture
+      # The hook's replay store checks extended ACLs only on macOS (FFI to
+      # acl_get_link_np): its tests must run here, and the ACL cases must
+      # not be skipped.
+      - name: Claude Code hook tests (macOS, ACL checks)
+        run: |
+          set -euo pipefail
+          output="$(cargo test --manifest-path examples/claude-code-hook/Cargo.toml --locked -- --nocapture 2>&1)" || { echo "$output"; exit 1; }
+          echo "$output"
+          grep -Eq "test result: ok\. [0-9]+ passed; 0 failed" <<<"$output" || { echo "::error::the hook tests failed"; exit 1; }
+          for case in acl state-acl; do
+            grep -q "replay store case $case: denied: .*extended ACL entries" <<<"$output" || { echo "::error::ACL case $case did not run"; exit 1; }
+          done
+          grep -q "acl check on macOS: none, entry, removed: ok" <<<"$output" || { echo "::error::the real ACL check test did not run"; exit 1; }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      # @modelcontextprotocol/server-filesystem@2.3.0 and its dependencies
+      # exactly as in scripts/mcp-smoke/package-lock.json.
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/mcp-smoke
+      - name: Version comparison of the smoke test (release, dev, rc)
+        run: python3 -I scripts/test-mcp-smoke-version.py
+      - name: Self-test of the receipt check's negative checks
+        run: python3 -I scripts/test-mcp-receipt-e2e.py
+      # A debug build: it is a checker here, not a shipped artifact.
+      - name: Build praetore-verify for the receipt check
+        run: cargo build --locked --package praetore-verify
+      # Each archive as packaged above, after checking its .sha256: a real
+      # tools/call allowed and one denied, then `verify`; then the receipts
+      # checked by praetore-verify and refused once cut or changed.
+      - name: End-to-end smoke of both packaged praetore-mcp archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then version="${GITHUB_SHA::12}"; fi
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            echo "::group::smoke ${target}"
+            name="praetore-mcp-${version}-${target}"
+            (cd mcp-assets && shasum -a 256 -c "${name}.tar.gz.sha256")
+            dir="$RUNNER_TEMP/mcp-smoke-${target}"
+            mkdir -p "$dir"
+            tar -C "$dir" -xzf "mcp-assets/${name}.tar.gz"
+            bin="$dir/${name}/praetore-mcp"
+            python3 -I scripts/mcp-smoke.py "$bin"
+            python3 -I scripts/mcp-receipt-e2e.py "$bin" target/debug/praetore-verify
+            echo "::endgroup::"
+          done
 
   release-integrity:
     name: Release checksums
@@ -998,7 +1076,7 @@ jobs:
     needs:
       - mcp-binaries
       - mcp-smoke
-      - verify-binaries
+      - macos
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -4,9 +4,10 @@
 //! This module is pure (no I/O) apart from the `Evaluator` it is handed.
 
 use crate::{
-    gate::{Evaluator, GateError, Mode, Verdict},
+    gate::{Evaluator, ForwardedCall, GateError, Mode, Verdict},
     journal::JournalError,
     json::JsonValue,
+    unparsed::{UNPARSED_LINE_ACTION_TYPE, UnparsedLine},
 };
 use praetore_core::DecisionOutcome;
 use serde_json::{Value, json};
@@ -342,10 +343,15 @@ pub struct Outcome {
     pub to_client: Option<Vec<u8>>,
     /// Human diagnostics for stderr.
     pub warnings: Vec<String>,
+    /// The `tools/call` requests (with an id) in `to_server`, so the relay
+    /// can evaluate the server's response to each.
+    pub forwarded: Vec<ForwardedCall>,
 }
 
 enum CallDecision {
-    Forward,
+    /// Forward the call. Carries its receipt; `None` for a declared Safety
+    /// action, which has none.
+    Forward(Option<uuid::Uuid>),
     Block(String),
     /// Refused because no receipt could be recorded (evaluation error, or a
     /// receipt the journal could not take). A line that holds such a call is
@@ -376,7 +382,7 @@ fn decide(
                 "praetore-mcp: {server_shown}/{tool}: {error}; forwarded WITHOUT a receipt ({})",
                 mode.as_str()
             ));
-            CallDecision::Forward
+            CallDecision::Forward(None)
         }
         // An action type the policy does not declare (for example an
         // undeclared `safety:*` tool) is refused in both modes: it cannot be
@@ -446,11 +452,7 @@ fn decide_verdict(
             verdict.evidence_id
         ));
     }
-    let rules = if verdict.rule_ids.is_empty() {
-        "none (default deny)".to_owned()
-    } else {
-        display_safe(&verdict.rule_ids.join(", "))
-    };
+    let rules = rules_shown(&verdict.rule_ids);
     // Every DENY gets the same client-facing text, whatever decided it, so
     // the client cannot tell from it what the policy declares or which rule
     // matched. The details go to stderr and to the signed receipt.
@@ -466,14 +468,14 @@ fn decide_verdict(
         return CallDecision::Block(denied());
     }
     match (mode, verdict.outcome) {
-        (_, DecisionOutcome::Allow) => CallDecision::Forward,
+        (_, DecisionOutcome::Allow) => CallDecision::Forward(Some(verdict.evidence_id)),
         (Mode::Observe, outcome) => {
             warnings.push(format!(
                 "praetore-mcp: observe: {server}/{tool} would be {} by rule {rules} (evidence {}); forwarded",
                 outcome_label(outcome),
                 verdict.evidence_id
             ));
-            CallDecision::Forward
+            CallDecision::Forward(Some(verdict.evidence_id))
         }
         (Mode::Enforce, DecisionOutcome::Deny) => {
             warnings.push(format!(
@@ -489,7 +491,7 @@ fn decide_verdict(
                     "praetore-mcp: {server}/{tool} forwarded once under local approval {id} (evidence {})",
                     verdict.evidence_id
                 ));
-                CallDecision::Forward
+                CallDecision::Forward(Some(verdict.evidence_id))
             } else {
                 let text = verdict.hold_message.clone().unwrap_or_else(|| {
                     format!(
@@ -524,6 +526,15 @@ pub fn outcome_label(outcome: DecisionOutcome) -> &'static str {
 }
 
 /// MCP tool result with `isError: true` for the given request id.
+/// The rules that decided a verdict, for stderr.
+pub(crate) fn rules_shown(rule_ids: &[String]) -> String {
+    if rule_ids.is_empty() {
+        "none (default deny)".to_owned()
+    } else {
+        display_safe(&rule_ids.join(", "))
+    }
+}
+
 pub fn blocked_response(id: &Value, text: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -831,6 +842,27 @@ fn refuse_safety_unparseable(out: &mut Outcome, mode: Mode, what: &str, reason: 
     )));
 }
 
+/// What became of the receipt of an unparseable line, for its notice.
+fn unparsed_receipt_note(receipt: &Result<Verdict, GateError>) -> String {
+    match receipt {
+        Ok(Verdict {
+            evidence_id,
+            journaled: Ok(_),
+            ..
+        }) => format!("signed receipt {UNPARSED_LINE_ACTION_TYPE} (evidence {evidence_id})"),
+        Ok(Verdict {
+            evidence_id,
+            journaled: Err(error),
+            ..
+        }) => format!(
+            "!!! receipt {UNPARSED_LINE_ACTION_TYPE} (evidence {evidence_id}) could NOT be written: {error} !!!"
+        ),
+        Err(error) => {
+            format!("!!! receipt {UNPARSED_LINE_ACTION_TYPE} could NOT be written: {error} !!!")
+        }
+    }
+}
+
 fn refuse_unparseable(out: &mut Outcome, what: &str, reason: &str, raw: &[u8]) {
     out.warnings.push(format!(
         "praetore-mcp: REFUSED {what} client line in enforce mode ({reason}; {}); it could hide a tools/call",
@@ -863,22 +895,38 @@ pub fn handle_client_line(
     let mut out = Outcome::default();
     match classify(raw) {
         Classified::Passthrough => out.to_server = Some(forward_unchanged(raw)),
-        // A line this proxy cannot parse is never forwarded silently: it is
-        // refused if it may name a safety* tool (G7), refused in enforce,
-        // and forwarded in observe with a warning that identifies it.
-        Classified::Unparseable(reason) if may_name_safety_tool(raw) => {
-            refuse_safety_unparseable(&mut out, mode, "an unparseable", &reason, raw);
-        }
-        Classified::Unparseable(reason) => match mode {
-            Mode::Observe => {
-                out.warnings.push(format!(
-                    "praetore-mcp: WARNING unparseable client line ({reason}; {}); forwarded unchanged WITHOUT a receipt (observe)",
-                    fingerprint(raw)
-                ));
-                out.to_server = Some(forward_unchanged(raw));
+        // A line this proxy cannot parse is never forwarded silently. It
+        // gets its signed receipt first, in both modes (T-016-B4). Then the
+        // line alone decides, whatever the receipt or its write did: refused
+        // if it may name a safety* tool (G7, the receipt signs
+        // `may_name_safety: true`), refused in enforce, and forwarded in
+        // observe with a warning that identifies it.
+        Classified::Unparseable(reason) => {
+            let receipt = evaluator.record_unparsed(server, &UnparsedLine::of(raw, &reason));
+            let receipt = unparsed_receipt_note(&receipt);
+            if may_name_safety_tool(raw) {
+                refuse_safety_unparseable(&mut out, mode, "an unparseable", &reason, raw);
+                if let Some(warning) = out.warnings.last_mut() {
+                    warning.push_str(&format!("; {receipt}"));
+                }
+                return out;
             }
-            Mode::Enforce => refuse_unparseable(&mut out, "an unparseable", &reason, raw),
-        },
+            match mode {
+                Mode::Observe => {
+                    out.warnings.push(format!(
+                        "praetore-mcp: WARNING unparseable client line ({reason}; {}); {receipt}; forwarded unchanged (observe)",
+                        fingerprint(raw)
+                    ));
+                    out.to_server = Some(forward_unchanged(raw));
+                }
+                Mode::Enforce => {
+                    refuse_unparseable(&mut out, "an unparseable", &reason, raw);
+                    if let Some(warning) = out.warnings.last_mut() {
+                        warning.push_str(&format!("; {receipt}"));
+                    }
+                }
+            }
+        }
         Classified::Ambiguous {
             reason,
             unparsed: true,
@@ -897,12 +945,16 @@ pub fn handle_client_line(
                     candidates.len()
                 ));
                 let mut refused = None;
+                let mut forwarded = Vec::new();
                 for call in &candidates {
                     // Observe forwards and only records receipts, except a
                     // reading named `safety*` that is not a declared Safety
                     // action (G7), or a reading whose receipt could not be
                     // recorded: then the line is refused.
                     let decision = decide(mode, server, call, evaluator, &mut out.warnings);
+                    if let CallDecision::Forward(evidence) = &decision {
+                        forwarded.extend(forwarded_call(call, *evidence));
+                    }
                     let why = match decision {
                         CallDecision::Unrecorded(text) => Some((
                             text,
@@ -923,7 +975,10 @@ pub fn handle_client_line(
                     }
                 }
                 match refused {
-                    None => out.to_server = Some(forward_unchanged(raw)),
+                    None => {
+                        out.to_server = Some(forward_unchanged(raw));
+                        out.forwarded = forwarded;
+                    }
                     Some((id, text, what, unread)) => {
                         out.warnings.push(format!(
                             "praetore-mcp: ambiguous line with {what} REFUSED (observe)"
@@ -938,7 +993,10 @@ pub fn handle_client_line(
         },
         Classified::ToolCall(call) => {
             match decide(mode, server, &call, evaluator, &mut out.warnings) {
-                CallDecision::Forward => out.to_server = Some(forward_unchanged(raw)),
+                CallDecision::Forward(evidence) => {
+                    out.to_server = Some(forward_unchanged(raw));
+                    out.forwarded.extend(forwarded_call(&call, evidence));
+                }
                 CallDecision::Block(text) | CallDecision::Unrecorded(text) => {
                     if let Some(id) = &call.id {
                         out.to_client = Some(line(&blocked_response(id, &text)));
@@ -951,10 +1009,14 @@ pub fn handle_client_line(
             // batch is forwarded and every request in it gets a reply. The
             // forwarded bytes are therefore always the original bytes.
             let mut blocked: Vec<Option<String>> = Vec::with_capacity(items.len());
+            let mut forwarded = Vec::new();
             for item in &items {
                 blocked.push(match &item.call {
                     Some(call) => match decide(mode, server, call, evaluator, &mut out.warnings) {
-                        CallDecision::Forward => None,
+                        CallDecision::Forward(evidence) => {
+                            forwarded.extend(forwarded_call(call, evidence));
+                            None
+                        }
                         CallDecision::Block(text) | CallDecision::Unrecorded(text) => Some(text),
                     },
                     None => None,
@@ -962,6 +1024,7 @@ pub fn handle_client_line(
             }
             if blocked.iter().all(Option::is_none) {
                 out.to_server = Some(forward_unchanged(raw));
+                out.forwarded = forwarded;
             } else {
                 let replies: Vec<Value> = items
                     .iter()
@@ -985,6 +1048,17 @@ pub fn handle_client_line(
         }
     }
     out
+}
+
+/// The [`ForwardedCall`] of a forwarded request. `None` for a notification,
+/// which gets no response, and for a call forwarded without a receipt (a
+/// declared Safety action, G7), whose response is not governed either.
+fn forwarded_call(call: &ToolCall, request_evidence: Option<uuid::Uuid>) -> Option<ForwardedCall> {
+    Some(ForwardedCall {
+        id: call.id.clone()?,
+        tool: call.params.get("name").cloned().unwrap_or(Value::Null),
+        request_evidence: request_evidence?,
+    })
 }
 
 /// JSON-RPC error for a client line longer than the bytes kept in `prefix`.
@@ -1202,26 +1276,69 @@ mod tests {
 
     struct Fixed {
         result: Result<DecisionOutcome, String>,
+        /// `Verdict::unclassified` of every evaluated call.
+        unclassified: bool,
         journal_error: Option<JournalError>,
         calls: Vec<(String, Value)>,
+        unparsed: Vec<UnparsedLine>,
     }
 
     impl Fixed {
         fn new(result: Result<DecisionOutcome, String>) -> Self {
             Self {
                 result,
+                unclassified: false,
                 journal_error: None,
                 calls: Vec::new(),
+                unparsed: Vec::new(),
+            }
+        }
+
+        fn verdict(&self, outcome: DecisionOutcome) -> Verdict {
+            Verdict {
+                unclassified: false,
+                outcome,
+                evidence_id: Uuid::nil(),
+                rule_ids: vec!["rule-x".into()],
+                reason: "Policy rule 'rule-x' matched".into(),
+                journaled: match &self.journal_error {
+                    None => Ok(PathBuf::from("/j")),
+                    Some(error) => Err(error.clone()),
+                },
+                consumed_approval: None,
+                hold_message: None,
             }
         }
     }
 
     impl Evaluator for Fixed {
+        fn evaluate_result(
+            &mut self,
+            _server: &str,
+            _call: &ForwardedCall,
+            _response: &Value,
+        ) -> Result<Option<Verdict>, GateError> {
+            let outcome = self.result.clone()?;
+            Ok(Some(self.verdict(outcome)))
+        }
+
+        /// Returns the configured outcome (ALLOW too), so a test sees that
+        /// the receipt's verdict never decides what happens to the line.
+        fn record_unparsed(
+            &mut self,
+            _server: &str,
+            line: &UnparsedLine,
+        ) -> Result<Verdict, GateError> {
+            self.unparsed.push(line.clone());
+            let outcome = self.result.clone()?;
+            Ok(self.verdict(outcome))
+        }
+
         fn evaluate(&mut self, server: &str, params: &Value) -> Result<Verdict, GateError> {
             self.calls.push((server.into(), params.clone()));
             let outcome = self.result.clone()?;
             Ok(Verdict {
-                unclassified: false,
+                unclassified: self.unclassified,
                 outcome,
                 evidence_id: Uuid::nil(),
                 rule_ids: vec!["rule-x".into()],
@@ -1307,6 +1424,33 @@ mod tests {
         assert_eq!(out.to_server.as_deref(), Some(&raw[..]));
         assert!(out.to_client.is_none());
         assert!(eval.calls.is_empty());
+    }
+
+    /// `DenyEffect::of` is the table the dashboard describes a DENY with.
+    /// What this proxy does with the line is the same table.
+    #[test]
+    fn a_deny_is_blocked_exactly_when_deny_effect_says_so() {
+        use crate::gate::DenyEffect;
+        for mode in [Mode::Observe, Mode::Enforce] {
+            for unclassified in [false, true] {
+                let mut eval = Fixed::new(Ok(DecisionOutcome::Deny));
+                eval.unclassified = unclassified;
+                let out = handle_client_line(CALL, mode, "fs", &mut eval);
+                let effect = match (out.to_server.as_deref(), out.to_client.is_some()) {
+                    (None, true) => DenyEffect::Blocked,
+                    (Some(forwarded), false) => {
+                        assert_eq!(forwarded, CALL);
+                        DenyEffect::NotApplied
+                    }
+                    other => panic!("{mode:?} unclassified={unclassified}: {other:?}"),
+                };
+                assert_eq!(
+                    effect,
+                    DenyEffect::of(mode, unclassified),
+                    "{mode:?} unclassified={unclassified}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1452,7 +1596,11 @@ mod tests {
         assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
         let warning = &out.warnings[0];
         assert!(warning.contains("unparseable client line"), "{warning}");
-        assert!(warning.contains("WITHOUT a receipt (observe)"), "{warning}");
+        assert!(
+            warning.contains("signed receipt mcp.unparsed_line")
+                && warning.contains("forwarded unchanged (observe)"),
+            "{warning}"
+        );
         assert!(
             warning.contains(&format!("sha256 {digest}, {} bytes", raw.len())),
             "{warning}"
@@ -1464,6 +1612,34 @@ mod tests {
         assert_eq!(reply["id"], Value::Null);
         assert!(out.warnings[0].contains(&digest), "{:?}", out.warnings);
         assert!(eval.calls.is_empty());
+        // One receipt per line, in each mode, over the raw bytes.
+        assert_eq!(eval.unparsed.len(), 2);
+        assert!(eval.unparsed.iter().all(|line| line.line_sha256 == digest));
+    }
+
+    /// The receipt never decides the line (T-016-B4): whatever its verdict
+    /// says (ALLOW here, which the real gate never gives) and whatever the
+    /// tolerant reader saw, observe forwards and enforce refuses.
+    #[test]
+    fn the_unparsed_receipt_never_decides_the_line() {
+        let with_tool: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"write_file\",\"arguments\":{\"p\":\"\xff\"}}}\n";
+        let garbage: &[u8] = b"this is not json\n";
+        for outcome in [DecisionOutcome::Allow, DecisionOutcome::Deny] {
+            for raw in [with_tool, garbage] {
+                let mut eval = Fixed::new(Ok(outcome));
+                let observe = handle_client_line(raw, Mode::Observe, "s", &mut eval);
+                assert_eq!(observe.to_server.as_deref(), Some(raw), "{outcome:?}");
+                assert!(observe.to_client.is_none(), "{outcome:?}");
+                let enforce = handle_client_line(raw, Mode::Enforce, "s", &mut eval);
+                assert!(enforce.to_server.is_none(), "{outcome:?}");
+                let reply: Value =
+                    serde_json::from_slice(enforce.to_client.as_deref().unwrap()).unwrap();
+                assert_eq!(reply["error"]["code"], -32700, "{outcome:?}");
+                assert_eq!(eval.unparsed.len(), 2);
+                let tools = &eval.unparsed[0].tolerant_tools;
+                assert_eq!(tools.is_empty(), raw == garbage, "{tools:?}");
+            }
+        }
     }
 
     /// T-016-B6: the `-32700` for a refused line carries the line's `id`
@@ -2106,6 +2282,23 @@ mod tests {
     struct BidiRuleEvaluator;
 
     impl Evaluator for BidiRuleEvaluator {
+        fn evaluate_result(
+            &mut self,
+            _server: &str,
+            _call: &ForwardedCall,
+            _response: &Value,
+        ) -> Result<Option<Verdict>, GateError> {
+            Err(GateError::Failed("not used".into()))
+        }
+
+        fn record_unparsed(
+            &mut self,
+            _server: &str,
+            _line: &UnparsedLine,
+        ) -> Result<Verdict, GateError> {
+            Err(GateError::Failed("not used".into()))
+        }
+
         fn evaluate(&mut self, _server: &str, _params: &Value) -> Result<Verdict, GateError> {
             Ok(Verdict {
                 unclassified: false,

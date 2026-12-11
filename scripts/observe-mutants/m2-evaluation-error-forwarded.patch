@@ -7,7 +7,7 @@ index 3ae1c2b..03aa4c1 100644
          // forwarded without one would run with nothing to record.
          Err(error) => {
 +            if matches!(mode, Mode::Observe) {
-+                return CallDecision::Forward; // MUTANT M2
++                return CallDecision::Forward(None); // MUTANT M2
 +            }
              warnings.push(format!(
                  "praetore-mcp: ERROR evaluating {server_shown}/{tool}: {error}; call REFUSED ({}, fail closed: no receipt could be recorded)",

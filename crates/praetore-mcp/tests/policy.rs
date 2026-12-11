@@ -151,7 +151,12 @@ fn add_list_remove_with_backups() {
     assert_eq!(backups(&home), 1);
     let policy: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(home.join("policy.json")).unwrap()).unwrap();
-    let rule = &policy["rules"][0];
+    let rule = policy["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["id"] == "deny-rm")
+        .unwrap();
     assert_eq!(rule["required_capability"], "mcp:tools/call");
     assert_eq!(rule["parameter_conditions"][2]["expected"], true);
     assert_eq!(policy["version"], 2);
@@ -313,48 +318,61 @@ fn init_never_chmods_an_existing_home_and_creates_new_dirs_private() {
 
 #[cfg(unix)]
 #[test]
-fn adding_a_rule_with_a_symlinked_path_prefix_warns() {
+fn a_rule_added_with_a_symlinked_path_prefix_is_written_resolved() {
     let (_temp, home) = init();
     let dir = home.to_str().unwrap();
     let base = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(base.path()).unwrap();
     std::fs::create_dir(root.join("real")).unwrap();
     std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
-    let alias = format!("path={}", root.join("alias").display());
-    let out = run(&[
-        "policy",
-        "deny",
-        "--id",
-        "via-alias",
-        "--tool",
-        "write_file",
-        "--arg-path-prefix",
-        &alias,
-        "--dir",
-        dir,
-    ]);
+    let prefix_of = |id: &str| {
+        let policy = praetore_core::Policy::from_json(
+            &fs::read_to_string(home.join("policy.json")).unwrap(),
+        )
+        .unwrap();
+        let rule = policy.rules.iter().find(|rule| rule.id == id).unwrap();
+        rule.parameter_conditions
+            .iter()
+            .find(|condition| condition.key == "arguments.path")
+            .unwrap()
+            .expected
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let real = root.join("real").display().to_string();
+    for (id, given) in [
+        ("via-alias", root.join("alias")),
+        ("canonical", root.join("real")),
+    ] {
+        let out = run(&[
+            "policy",
+            "deny",
+            "--id",
+            id,
+            "--tool",
+            "write_file",
+            "--arg-path-prefix",
+            &format!("path={}", given.display()),
+            "--dir",
+            dir,
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // Either way the rule holds the resolved prefix, so `policy check`
+        // has nothing to warn about.
+        assert_eq!(prefix_of(id), real, "{stdout}");
+        assert!(!stdout.contains("warning"), "{stdout}");
+        assert_eq!(
+            stdout.contains("note: path prefix") && stdout.contains("resolves to"),
+            id == "via-alias",
+            "{stdout}"
+        );
+    }
+    let out = run(&["policy", "check", "--dir", dir]);
     assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("warning: rule \"via-alias\": path prefix")
-            && stdout.contains("resolves to"),
-        "{stdout}"
-    );
-    let real = format!("path={}", root.join("real").display());
-    let out = run(&[
-        "policy",
-        "deny",
-        "--id",
-        "canonical",
-        "--tool",
-        "write_file",
-        "--arg-path-prefix",
-        &real,
-        "--dir",
-        dir,
-    ]);
-    assert!(
-        !String::from_utf8_lossy(&out.stdout).contains("warning"),
+        !String::from_utf8_lossy(&out.stdout).contains("resolves to"),
         "{out:?}"
     );
 }
@@ -402,7 +420,7 @@ fn policy_check_exits_1_when_an_argument_key_contains_a_dot() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("INVALID"), "{stdout}");
-    assert!(stdout.contains("arguments.<a.b>"), "{stdout}");
+    assert!(stdout.contains("\"arguments.a.b\""), "{stdout}");
     assert!(
         stdout.contains("allow-dotted") && stdout.contains("nested"),
         "{stdout}"

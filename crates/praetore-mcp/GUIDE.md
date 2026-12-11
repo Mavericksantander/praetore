@@ -363,6 +363,34 @@ new pending id. Fix the disk or the file mode, ask for the call again,
 and approve the new id. The old failure stays in `verify`; write down why
 it happened next to the heads you keep.
 
+### A first set of rules for a server
+
+From the release after 0.3.7. `init` writes a policy with no rules, so in
+observe every receipt says DENY by default deny, the harmless calls
+included. `policy suggest` proposes a first rule for each tool of one
+server, from its `tools/list`:
+
+```sh
+praetore-mcp policy suggest --server filesystem -- /absolute/path/to/npx -y @modelcontextprotocol/server-filesystem@2.3.0 /absolute/path/to/praetore-test
+```
+
+It prints a table and writes nothing. A tool that only shows signs of
+reading gets ALLOW; a tool with any sign that it changes, sends or runs
+something gets REQUIRE_APPROVAL; a tool with no sign either way gets no
+rule and stays on default deny. Add `--apply` to write the rules, after a
+confirmation, as one change.
+
+Read the table first. The signs are the words of the tool's name and what
+the server says about itself (the MCP annotations `readOnlyHint` and
+`destructiveHint`). They are not a review of what a tool does: a tool
+named `get_report` that deletes a file is suggested ALLOW. Any sign of a
+change wins over every sign of reading, so a server does not get a tool
+allowed by calling it read-only when its name says `delete`. Remove a
+rule you do not want with `policy remove --id suggested-SERVER-TOOL`.
+
+In observe a REQUIRE_APPROVAL rule holds nothing: the receipt records that
+enforce would ask.
+
 ### Looking at the receipts in a browser
 
 ```sh
@@ -487,6 +515,40 @@ when this same check accepts it, so every file it lists downloads. Any local pro
 can still open the page and read what it shows, tool arguments included,
 so run it only while you are using it. Texts are in Spanish, English and
 Portuguese.
+
+### Keeping the dashboard on without a terminal (macOS)
+
+From the release after 0.3.7. `praetore-mcp dashboard` stops when its
+terminal closes. On macOS, `service install` keeps it running for your
+user:
+
+```sh
+praetore-mcp service install --dry-run
+praetore-mcp service install --yes
+praetore-mcp service status
+```
+
+It writes `~/Library/LaunchAgents/praetore-mcp.dashboard.plist`, a launchd
+agent that runs this binary's `dashboard` for your home on port 8787
+(`--port N` for another). The agent starts at each login and again after
+a crash, and the page stays at `http://127.0.0.1:8787/`. `install` says it
+is running only after the page answers; if the port is taken or the page
+does not answer, it removes what it wrote and says why.
+
+Read this before you install it:
+
+- While it is installed, any local process of any user can open the page
+  and read what it shows, tool names and arguments included, at any time.
+  Running `dashboard` in a terminal limits that to the time you use it.
+- The page it serves has no heads to compare with, so it shows verify's
+  UNANCHORED level.
+- Keep the binary outside Desktop, Documents and Downloads. macOS can hold
+  a program kept there when launchd starts it, and the page never answers.
+- The agent can run nothing but the read-only dashboard. Approving a held
+  call still needs `praetore-mcp approve` in a terminal.
+
+`praetore-mcp service uninstall --yes` stops it and removes the file. On
+Linux and Windows the command is refused.
 
 ### A report of each session
 
@@ -735,6 +797,8 @@ Read these before relying on anything above.
    have decided, labeled `praetore.mode: observe` in the signed receipt, and
    forwards the call. Use it to try a policy, not to stop calls. It still
    refuses, as enforce does: a `tools/call` the policy does not classify, a
+   `tools/call` whose receipt cannot be written or that cannot be evaluated
+   (what it cannot record, it does not run; see Troubleshooting), a
    client line it cannot parse that may name a `safety*` tool, a client
    line over 32 MiB (the client gets a JSON-RPC error, `-32600` with the id
    when the kept prefix contains it, otherwise `-32700` with id null), and a
@@ -765,7 +829,7 @@ Read these before relying on anything above.
 | macOS says the downloaded `praetore-mcp` "cannot be opened" or is from an unidentified developer | CI-built macOS binaries are not signed or notarized | After checking it against `SHA256SUMS` (or the artifact's `.sha256`), run `xattr -d com.apple.quarantine praetore-mcp`, or build it yourself with `cargo install --git`. |
 | `bad CPU type in executable` | An `x86_64-apple-darwin` binary on Apple silicon without Rosetta 2 | Use the `aarch64-apple-darwin` archive. |
 | A call on a `/tmp/...` (or other symlinked) path is refused, or never allowed, by a path rule | The argument does not resolve to itself (`/tmp` → `/private/tmp` on macOS) | Use the resolved path (`realpath /tmp/x`). `praetore-mcp receipts` and the receipt's `praetore.path_check` show `differs` and the resolved value. |
-| `policy deny ... --arg-path-prefix` prints `warning: ... resolves to ...` | The prefix itself goes through a symlink | Remove the rule and add it again with the resolved prefix; otherwise a DENY rule does not cover the resolved path. |
+| `policy check` prints `warning: ... path prefix ... resolves to ...` | A prefix in a `policy.json` edited by hand goes through a symlink | Remove the rule and add it again with `policy deny\|allow\|require-approval`, which write the resolved prefix. |
 | A new rule has no effect | The running `wrap` loaded the old policy | Restart the client. `praetore-mcp policy check` shows the digest it will load. |
 | In enforce a tool is refused and its receipt shows `DENY` with no rule id | Default deny: no rule allows that tool | `praetore-mcp policy allow --id ID --server NAME --tool NAME`, then restart the client. `praetore-mcp policy coverage --server NAME -- <server command>` lists the decision for every tool. |
 | `init` or `policy check` prints a warning about `allow-all-mcp-tool-calls` | The home was created by `init` in v0.3.4 or earlier | See "A home from v0.3.4". Add the ALLOW rules you need, then `praetore-mcp policy remove --id allow-all-mcp-tool-calls`. |
