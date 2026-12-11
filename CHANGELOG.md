@@ -84,17 +84,18 @@
 
 ### Fixed
 
-- **praetore-verify journal: a receipt line is accepted only in the byte
-  form the exporter writes**, `{"seq":N,"prev":"<hex>","evidence":<canonical
-  evidence>}`, also for a range's anchor. As in praetore-mcp since 0.3.7,
-  the same JSON in another byte form (spacing, key order, a JSON escape)
-  verified, also with `--expected-head`; it now fails with
-  `JOURNAL_CHAIN_FAIL`
-  (`not in canonical form`). Lines written by `praetore journal-export` and
-  by praetore-mcp 0.3.4 and later are already in that form; the repository's
-  journal fixtures verify unchanged. **Action:** a tool that writes its own
-  chain lines must write exactly those bytes (`Evidence::to_json` for the
-  evidence, no spaces, members in that order).
+- **praetore: the key and token files of a demo directory are read from one
+  open descriptor.** `read_secret` (`issuer.key`, `evidence-attester.key`,
+  `execution-attester.key`, `approver.key` and the two API token files)
+  checked the path with `metadata`, which follows a symbolic link, did not
+  check the owner, and then read the file again by path. It now uses the
+  reader of the safety namespace key and of the gateway service: the file
+  is opened with `O_NOFOLLOW`, checked on that descriptor (a regular file
+  owned by the current user, mode `0600` or `0400`, at most 128 bytes) and
+  read through it. A symbolic link at a key's name is refused with a
+  message that names the file and the cause. `config.json`, `policy.json`,
+  `issuer-pin.json` and `approver-pin.json` are read through one
+  descriptor too, with their size limit enforced while reading.
 
 - **praetore-mcp: `policy deny|require-approval|allow --arg-path-prefix`
   writes the resolved path.** A prefix that exists and goes through a
@@ -138,6 +139,18 @@
   approval journal could therefore never be anchored in the dashboard.
   `dashboard` had its own copy of the check; it now runs the one `verify`
   and `report` run, and prints the same usage error.
+
+- **praetore-verify journal: a receipt line is accepted only in the byte
+  form the exporter writes**, `{"seq":N,"prev":"<hex>","evidence":<canonical
+  evidence>}`, also for a range's anchor. As in praetore-mcp since 0.3.7,
+  the same JSON in another byte form (spacing, key order, a JSON escape)
+  verified, also with `--expected-head`; it now fails with
+  `JOURNAL_CHAIN_FAIL`
+  (`not in canonical form`). Lines written by `praetore journal-export` and
+  by praetore-mcp 0.3.4 and later are already in that form; the repository's
+  journal fixtures verify unchanged. **Action:** a tool that writes its own
+  chain lines must write exactly those bytes (`Evidence::to_json` for the
+  evidence, no spaces, members in that order).
 
 ## 0.3.7 - 2026-11-26
 
