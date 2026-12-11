@@ -524,6 +524,34 @@ fn an_effect_whose_directory_left_the_root_is_reported_unconfirmed() {
     }
 }
 
+/// The directory an effect used was moved out of the root and another
+/// directory now sits at its path. The path resolves again and the new
+/// directory has no such entry, so a delete would look done: the result is
+/// confirmed only when the directory at the path is the one the effect
+/// used.
+#[test]
+fn a_directory_put_in_place_of_the_moved_one_does_not_confirm_the_effect() {
+    use praetore_sandbox_fs::Unconfirmed;
+    for root in roots_for_moves() {
+        let tree = Tree::new("replaced");
+        std::fs::create_dir_all(tree.root.join("a/b")).unwrap();
+        std::fs::write(tree.root.join("a/b/victim"), "victim").unwrap();
+        let root = Root::open(&tree.root).unwrap().with_resolver(root);
+        let (vdir, vname) = root.open_parent("a/b/victim").unwrap();
+        vdir.check_entry(vname, false).unwrap();
+        std::fs::rename(tree.root.join("a/b"), tree.outside.join("b")).unwrap();
+        std::fs::create_dir(tree.root.join("a/b")).unwrap();
+        let removed = root.unlink_in("a/b/victim", &vdir, vname).unwrap();
+        assert_eq!(
+            removed.unconfirmed,
+            Some(Unconfirmed::ParentNotAtPath),
+            "{:?}",
+            root.resolver()
+        );
+        assert!(!tree.outside.join("b/victim").exists());
+    }
+}
+
 fn roots_for_moves() -> Vec<Resolver> {
     let probe = Tree::new("probe");
     let mut resolvers = vec![Resolver::Auto, Resolver::Walk];
