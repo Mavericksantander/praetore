@@ -140,6 +140,18 @@
   `dashboard` had its own copy of the check; it now runs the one `verify`
   and `report` run, and prints the same usage error.
 
+- **praetore-verify journal: a receipt line is accepted only in the byte
+  form the exporter writes**, `{"seq":N,"prev":"<hex>","evidence":<canonical
+  evidence>}`, also for a range's anchor. As in praetore-mcp since 0.3.7,
+  the same JSON in another byte form (spacing, key order, a JSON escape)
+  verified, also with `--expected-head`; it now fails with
+  `JOURNAL_CHAIN_FAIL`
+  (`not in canonical form`). Lines written by `praetore journal-export` and
+  by praetore-mcp 0.3.4 and later are already in that form; the repository's
+  journal fixtures verify unchanged. **Action:** a tool that writes its own
+  chain lines must write exactly those bytes (`Evidence::to_json` for the
+  evidence, no spaces, members in that order).
+
 ## 0.3.7 - 2026-11-26
 
 ### Added
