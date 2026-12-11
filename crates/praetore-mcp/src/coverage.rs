@@ -292,7 +292,18 @@ fn start(command: &str, args: &[String]) -> Result<Server, String> {
     })
 }
 
-fn names(server: &mut Server) -> Result<Vec<String>, String> {
+/// A tool as `tools/list` describes it: its name and the two MCP tool
+/// annotations that say whether it changes anything. The annotations are
+/// what the server says about itself; `None` when it does not say, or says
+/// something that is not a JSON boolean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolInfo {
+    pub name: String,
+    pub read_only_hint: Option<bool>,
+    pub destructive_hint: Option<bool>,
+}
+
+fn tool_infos(server: &mut Server) -> Result<Vec<ToolInfo>, String> {
     server.send(
         &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {},
@@ -320,7 +331,16 @@ fn names(server: &mut Server) -> Result<Vec<String>, String> {
                 .get("name")
                 .and_then(Value::as_str)
                 .ok_or("a tool in tools/list has no name")?;
-            tools.push(name.to_owned());
+            let hint = |key: &str| {
+                tool.get("annotations")
+                    .and_then(|annotations| annotations.get(key))
+                    .and_then(Value::as_bool)
+            };
+            tools.push(ToolInfo {
+                name: name.to_owned(),
+                read_only_hint: hint("readOnlyHint"),
+                destructive_hint: hint("destructiveHint"),
+            });
         }
         match result.get("nextCursor") {
             Some(next) if !next.is_null() => cursor = Some(next.clone()),
@@ -332,11 +352,16 @@ fn names(server: &mut Server) -> Result<Vec<String>, String> {
     ))
 }
 
+/// The names of [`list_tool_infos`].
+pub fn list_tools(command: &str, args: &[String]) -> Result<Vec<String>, String> {
+    list_tool_infos(command, args).map(|tools| tools.into_iter().map(|tool| tool.name).collect())
+}
+
 /// Starts `command`, lists its tools and closes it. On failure the error
 /// includes the end of the server's stderr.
-pub fn list_tools(command: &str, args: &[String]) -> Result<Vec<String>, String> {
+pub fn list_tool_infos(command: &str, args: &[String]) -> Result<Vec<ToolInfo>, String> {
     let mut server = start(command, args)?;
-    let result = names(&mut server);
+    let result = tool_infos(&mut server);
     let tail = server.close();
     result.map_err(|error| {
         if tail.is_empty() {

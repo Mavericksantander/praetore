@@ -398,6 +398,7 @@ table.mini th { color: var(--quiet); font: 500 10.5px var(--sans); letter-spacin
 .home-ident dd .note { display: block; margin-top: 4px; font: 11px var(--sans); color: var(--quiet); }
 .ok-text { color: var(--ok); }
 .bad-text { color: var(--wall); }
+.warn-text { color: var(--ask); }
 .home-numbers { display: flex; flex-wrap: wrap; gap: 56px; margin: 0 0 48px; }
 .stat dt { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--quiet); display: flex; align-items: center; gap: 8px; }
 .stat dt i { width: 8px; height: 8px; display: inline-block; }

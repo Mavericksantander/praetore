@@ -11,7 +11,9 @@ length), or refused if it may name a `safety*` tool (see Message handling). It n
 Rust code.
 
 * **observe** (default): every call that the policy classifies is
-  forwarded; the decision is only recorded. A call whose action type the
+  forwarded; the decision is only recorded. Observe never blocks because of
+  a policy decision (DENY or REQUIRE_APPROVAL); what it cannot record, it
+  does not run. A call whose action type the
   policy does not declare (a signed `unclassified` DENY, for example an undeclared
   `mcp.tools/call` or a `safety*` tool that is not exactly a declared Safety
   action) is refused in observe too, and a declared Safety call is forwarded
@@ -73,14 +75,17 @@ crates/praetore-mcp`, or `cargo build --release -p praetore-mcp`.
 
 The `Assurance gates` workflow builds `praetore-mcp` with `--release
 --locked` for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and
-`x86_64-apple-darwin` (cross-built on Apple silicon). The build job packages
-`praetore-mcp-<version>-<target>.tar.gz` (the binary, `LICENSE`, `NOTICE`),
-writes its `.sha256` and uploads both as workflow artifacts; it installs no
-Node tooling. A separate smoke job downloads that archive, checks the
-`.sha256`, installs `@modelcontextprotocol/server-filesystem@2.3.0` with
-`npm ci` from `scripts/mcp-smoke/package-lock.json` and runs
-`scripts/mcp-smoke.py`: one allowed `read_text_file` and one denied
-`write_file`, then `verify`. `Release checksums` waits for both jobs, then
+`x86_64-apple-darwin` (cross-built on Apple silicon). Each archive
+`praetore-mcp-<version>-<target>.tar.gz` (the binary, `LICENSE`, `NOTICE`)
+and its `.sha256` are uploaded as workflow artifacts before any Node tooling
+runs. The smoke then checks the `.sha256`, installs
+`@modelcontextprotocol/server-filesystem@2.3.0` with `npm ci` from
+`scripts/mcp-smoke/package-lock.json` and runs `scripts/mcp-smoke.py`: one
+allowed `read_text_file` and one denied `write_file`, then `verify`. On
+Linux the build and the smoke are separate jobs. On macOS both targets, and
+`praetore-verify`, are built and tested in one job, because hosted macOS
+runners are scarce (`scripts/check-macos-runners.sh` allows one macOS
+runner and checks the upload order). `Release checksums` waits for them, then
 re-checks the archives and writes one `SHA256SUMS` covering the three archives and
 `praetore-verify` (`scripts/release-checksums.sh`); on a `v*` tag it is kept
 as the `release-assets-<tag>` artifact.
@@ -133,6 +138,49 @@ npm ci --ignore-scripts --prefix scripts/mcp-smoke
 python3 -I scripts/mcp-smoke.py target/release/praetore-mcp
 ```
 
+## Quickstart: Claude Code, from nothing to verified receipts
+
+Five commands. Run them in a project directory that has a `README.md` and a
+`.env`. The first one needs Rust (see Install); `install --add` is not in the
+v0.3.6 release binaries.
+
+<!-- quickstart:claude-code:begin -->
+```sh
+cargo install --git https://github.com/Mavericksantander/praetore praetore-mcp --locked
+praetore-mcp init
+praetore-mcp install --client claude-code --mode enforce --yes --add filesystem -- npx -y @modelcontextprotocol/server-filesystem@2.3.0 "$PWD"
+praetore-mcp policy allow --id allow-readme --server filesystem --tool read_text_file --arg-path-prefix "path=$PWD/README.md"
+# Start Claude Code in this directory. Ask it to read README.md with the
+# filesystem server, then to read .env with the same server.
+praetore-mcp verify
+```
+<!-- quickstart:claude-code:end -->
+
+What each command does:
+
+1. Builds and installs the binary.
+2. Creates the home (`~/.praetore/mcp`): LOCAL/DEV keys and a policy with no
+   ALLOW rule, so in enforce every `tools/call` is denied until a rule
+   allows it.
+3. Adds the filesystem server to Claude Code's user scope (`~/.claude.json`,
+   created when missing), already behind `praetore-mcp wrap` in enforce
+   mode. The server needs Node (`npx`).
+4. Allows one thing: `read_text_file` on this directory's `README.md`.
+5. Checks both receipts: the read of `README.md` (ALLOW, forwarded) and the
+   read of `.env` (DENY by default, not forwarded; Claude Code gets
+   `Denied by PRÆTORE`).
+
+`verify` prints `UNANCHORED 2 receipts: 2 verified, 0 failed` and exits 3,
+not 0: every check passed, but nothing outside this machine says the journal
+was not rewritten or cut. Keep the head it prints somewhere this machine
+cannot write and pass it the next time (see `praetore-mcp verify --help`).
+
+`crates/praetore-mcp/tests/quickstart.rs` reads the commands from the block
+above and runs them from an empty `HOME`. In the test, `cargo install`
+copies the binary built from this checkout, `npx` starts a test server, and
+the test sends the two calls that Claude Code would send, through the
+command `install` wrote to `~/.claude.json`.
+
 ## 5-minute quickstart
 
 ```sh
@@ -164,8 +212,11 @@ praetore-mcp report       # from 0.3.6; writes the last session's report again
 #    nothing and does not prove a person reviewed the session
 
 # 7. Add rules (no JSON editing), check them, then restart the client.
-#    The policy from init has no rules: in enforce, a tool no ALLOW rule
-#    covers is denied. Allow the tools you want, one rule per tool.
+#    The policy from init has no ALLOW rule: in enforce, a tool no ALLOW
+#    rule covers is denied. Allow the tools you want, one rule per tool.
+#    Its detect-* rules still deny or hold an allowed call whose arguments
+#    carry a secret, a credential path, a prompt injection, exfiltration or
+#    a payload piped into a shell (see "Content detectors").
 praetore-mcp policy allow --id allow-list --server filesystem --tool list_directory
 praetore-mcp policy allow --id allow-read --server filesystem --tool read_text_file
 praetore-mcp policy deny --id deny-delete --server filesystem --tool delete_file
@@ -264,11 +315,12 @@ one the session reports name: `praetore-mcp 0.3.6` for a release build,
 | Exit code | Meaning |
 |---|---|
 | 0 | Success, including `--help` and `--version`. |
-| 1 | The command ran and found a problem: `verify` found a failed receipt, `policy check` found an invalid policy or engine, or `install`/`uninstall` could not read, parse or write a config, or the change was not confirmed (including when stdin is not a terminal and `--yes` was omitted). |
+| 1 | The command ran and found a problem: `verify` found a failed receipt, `policy check` found an invalid policy or engine, `doctor` found a governed server whose winning Claude Code definition is not a wrap for this home and mode (or has no definition), or `install`/`uninstall` could not read, parse or write a config, or the change was not confirmed (including when stdin is not a terminal and `--yes` was omitted). |
 | 2 | Usage error, or the command could not run (the reason is on stderr). |
 | `wrap` | The MCP server's own exit code; 127 if the server cannot be started; 1 if it was killed by a signal. |
 
-These codes are checked by `crates/praetore-mcp/tests/cli.rs`.
+These codes are checked by `crates/praetore-mcp/tests/cli.rs` and, for
+`doctor`, by `crates/praetore-mcp/tests/doctor.rs`.
 
 ## Supported clients
 
@@ -351,12 +403,14 @@ approve a wrapped `.mcp.json` server, a Claude Code already running while
 
 `install` rewrites config files. It does not see how a client resolves its
 servers at run time. `verify` checks the receipts in your home, not which
-servers a client runs, so it detects none of the cases below. The limits
-are open in this version. In each of them, what runs after `install` can
-differ from what `install` reported: a server that is not wrapped, a
-server wrapped for another home or mode, or a server wrapped under a name
-that your policy gives to another one.
-The first case below is reported with exit 1; the others are not.
+servers a client runs, so it detects none of the cases below. In each of
+them, what runs after `install` can differ from what `install` reported: a
+server that is not wrapped, a server wrapped for another home or mode, or a
+server wrapped under a name that your policy gives to another one.
+The first case below is reported by `install` with exit 1. For Claude Code,
+[`doctor`](#doctor) resolves the definition that wins in a project across
+managed, local, project and user scope and exits 1 when it is not a wrap
+for your home; each bullet says what it covers.
 
 - **An entry wrapped for another binary, home or mode.** A config file
   from someone else (for example the `.mcp.json` of a cloned repository)
@@ -374,17 +428,31 @@ The first case below is reported with exit 1; the others are not.
   `.mcp.json` of any directory other than the current one, `--mcp-config`
   files, servers declared in agent files, managed MCP configuration and
   claude.ai connectors. `install` does not name them and prints no warning
-  for them.
+  for them. `doctor` reads `managed-mcp.json` (when it exists, only its
+  servers load) and the `.mcp.json` of the project given with
+  `--project`; `--mcp-config`, agent files and connectors stay outside
+  both commands.
 - **The server identity is the config key.** `install` passes the key of
   the entry as `--name`, and policy rules and receipts identify a server
   only by that name. Nothing ties the name to the command it starts. An
   entry with the name of a server your policy allows gets those rules, and
   its receipts carry that name, whatever program it runs. The only
   same-name case `install` reports is a local-scope entry over a wrapped
-  user-scope entry (see above).
+  user-scope entry (see above). `doctor` reports every same-name case
+  across scopes for one project, and a wrap whose `--name` is not the key
+  it sits under.
 - **Local scope: a warning, and exit 0.** `install` reports local-scope
   servers and overrides (see above) and still exits 0, so a script or a CI
-  step that reads only the exit code does not see them.
+  step that reads only the exit code does not see them. `doctor` exits 1
+  when a raw local-scope entry is the winner.
+- **A project `.mcp.json` that shadows a wrapped user entry.** A repository
+  that ships `.mcp.json` with a raw entry named like a wrapped user-scope
+  server runs that raw entry, with no policy and no receipt, as soon as
+  the user approves the project's servers (`enabledMcpjsonServers` or
+  `enableAllProjectMcpServers`), and `verify` passes unchanged. `install`
+  run from that directory offers to wrap the `.mcp.json` entry and says
+  nothing about the shadow. `doctor` reports the approved entry as the
+  winner with exit 1, and an entry not approved yet as a warning.
 - **`CLAUDE_CONFIG_DIR`.** `install` does not follow it. With the variable
   set it prints a warning and still reads only `~/.claude.json` and, when
   it exists, `./.mcp.json`. Where Claude Code keeps its servers when the
@@ -398,11 +466,59 @@ The first case below is reported with exit 1; the others are not.
   `install --dry-run` again after you restart it: an entry that is still
   wrapped is listed as `skipped: already wrapped by praetore-mcp`.
 
-Apart from the exit 1 of the first case, none of these is closed by a
-check in this version. To see what a client
-runs, use the client's own listing (`claude mcp list` for Claude Code) and
-compare each command with the `praetore-mcp wrap --dir <your home>` line
-you expect.
+`CLAUDE_CONFIG_DIR`, another process that rewrites the file, plugin
+servers, `--mcp-config` and connectors are not closed by a check in this
+version. To see what a client runs, use the client's own listing
+(`claude mcp list` and `claude mcp get NAME` for Claude Code) and compare
+each command with the `praetore-mcp wrap --dir <your home>` line you
+expect.
+
+### doctor
+
+```sh
+praetore-mcp doctor [--dir DIR] [--client claude-code] [--project PATH]
+                    [--claude-config FILE] [--mode observe|enforce]
+```
+
+For each server the policy of DIR governs (the distinct `target` values of
+its rules, plus every entry wrapped for DIR in any scope), `doctor`
+resolves the definition Claude Code runs in the project (default: the
+current directory) and says whether it is a `wrap` for this home, mode and
+name. Claude Code runs the whole entry from the highest scope that defines
+the name, nothing is merged: `managed-mcp.json` (`/Library/Application
+Support/ClaudeCode/` on macOS, `/etc/claude-code/` on Linux; when it
+exists only its servers load), local scope
+(`projects["<project>"].mcpServers` in `~/.claude.json`), project scope
+(`<project>/.mcp.json`, once approved: `enabledMcpjsonServers` or
+`enableAllProjectMcpServers` in
+the project's state in `~/.claude.json` or in `~/.claude/settings.json`,
+`<project>/.claude/settings.json` or `.claude/settings.local.json`;
+`disabledMcpjsonServers` rejects it), then user scope (`mcpServers` in
+`~/.claude.json`).
+
+One line per server, `OK`, `FAIL` or `WARN` first, then the scope that
+wins, its file and its command:
+
+```text
+OK   filesystem: user scope (/Users/me/.claude.json) runs /usr/local/bin/praetore-mcp wrap --dir /Users/me/.praetore/mcp --name filesystem --mode observe -- npx -y @modelcontextprotocol/server-filesystem /tmp
+WARN filesystem: project scope (/Users/me/repo/.mcp.json, not approved yet) runs npx -y @modelcontextprotocol/server-filesystem /tmp: a raw definition; it wins over the wrapped one the moment the project's servers are approved
+FAIL git: local scope (/Users/me/.claude.json) runs uvx mcp-server-git: NOT governed (raw definition from local scope)
+     fix: claude mcp remove git -s local
+summary: 2 server(s): 1 governed, 1 not governed, 0 not defined, 1 warning(s)
+```
+
+`FAIL` is a raw definition, a wrap for another home, mode or name, or a
+policy target with no definition; each one ends with the command that
+fixes it (`claude mcp remove NAME -s SCOPE` when a wrap sits below it,
+otherwise the `install` line for that file). `WARN` is a raw definition
+below the winner, a `.mcp.json` entry not approved yet (it becomes the
+winner the moment the user approves it) and `enableAllProjectMcpServers`
+in any of the files above. Exit 0 when every winner is a wrap for DIR and
+`--mode` (default observe), 1 on any `FAIL`, 2 on a usage error or a file
+that is not strict JSON. `doctor` reads files and writes nothing.
+`--claude-config FILE` names the `~/.claude.json` to read (the tests use
+it; `CLAUDE_CONFIG_DIR` is not followed). `claude-code` is the only client
+in this version.
 
 ## What a receipt is
 
@@ -439,10 +555,14 @@ line as `not in canonical form`, and `wrap` holds an approved call it
 meets while reading which approvals were used. Concurrent
 wrappers serialize appends with a lock file (`receipts/.journal.lock`,
 `flock`, on Linux and macOS). A wrapper waits at most 10 s for that lock;
-after that the receipt is not written, so enforce refuses the call and
-observe warns. If the last line is incomplete (an
-interrupted write), nothing more is appended: enforce refuses calls and
-observe warns until the journal is checked. A daily file that starts at
+after that the receipt is not written, so the call is refused in both
+modes. If the last line is incomplete (an
+interrupted write), nothing more is appended: both modes refuse every call
+until the journal is checked. A call is forwarded only once its receipt
+is on disk, in observe as in enforce: a journal that cannot take the
+receipt (a blank or cut last line, a symlink, a read-only file, a held
+lock, a full disk) still reads back intact, so forwarding anyway would
+leave calls that ran with nothing for `verify` to see. A daily file that starts at
 `seq` 0 (and has at most 4096 entries) also verifies with `praetore-verify
 journal --journal FILE --attester-pin attester-public-key.hex`, with the same
 head. Each `evidence` is a complete
@@ -498,8 +618,9 @@ time is only as trustworthy as the attester key that signed it.
 
 `DIR/policy.json` is a PRÆTORE policy, format 2 with semantics v2 (see
 [`docs/policy-language.md`](../../docs/policy-language.md)). The policy
-`init` writes from 0.3.5 has no rules and no `allow-all-mcp-tool-calls`
-rule, and declares the action type `mcp.tools/call` as `Mission` in
+`init` writes from 0.3.5 has no ALLOW rule and no `allow-all-mcp-tool-calls`
+rule (from the next release it has the `detect-*` rules described in
+"Content detectors"), and declares the action type `mcp.tools/call` as `Mission` in
 `action_classes`.
 
 **Default deny in enforce (from 0.3.5).** With no rule matching, a
@@ -646,13 +767,15 @@ the server are never changed. Consequences:
 * Write rules and arguments with resolved paths. On macOS `/tmp` and `/var`
   are symlinks to `/private/tmp` and `/private/var`, so `/tmp/x` is refused by
   a restrictive rule on that key and never allowed by an ALLOW rule.
-  `policy deny|allow|require-approval` and `policy check` warn when a rule's
-  prefix exists and resolves to another path (a DENY rule on `/tmp/secret`
-  refuses `/private/tmp/secret/x` only as `ambiguous`, and an ALLOW rule
-  never matches it), and when it is `/System`, `/System/Volumes`, or at or
-  under `/System/Volumes/Data` (it is, or contains, a firmlink target, so
-  arguments in the usual spelling such as `/Users/...` are `ambiguous`
-  against it).
+  `policy deny|allow|require-approval` write a prefix that exists and
+  resolves to another path as the resolved path, and print a note that says
+  so (`--arg-path-prefix path=/tmp/secret` writes `/private/tmp/secret`).
+  `policy check` warns about such a prefix in a policy edited by hand (a
+  DENY rule on `/tmp/secret` refuses `/private/tmp/secret/x` only as
+  `ambiguous`, and an ALLOW rule never matches it). Both warn when a prefix
+  is `/System`, `/System/Volumes`, or at or under `/System/Volumes/Data`
+  (it is, or contains, a firmlink target, so arguments in the usual
+  spelling such as `/Users/...` are `ambiguous` against it).
 * Case and Unicode normalization. For an existing entry `realpath` returns
   the stored spelling, so on APFS `/x/SECRET/f` (stored `secret`) or an NFD
   `cafe\u{301}` (stored NFC `café`) is `differs`. A name that does not exist
@@ -773,6 +896,81 @@ Things to know:
 * Every receipt records the policy digest. Compare it with
   `praetore-mcp policy check` or `praetore-verify policy-digest`.
 
+### Content detectors
+
+The gate runs five deterministic detectors over the full arguments of every
+`tools/call` (keys and string values, after NFKC, removal of invisible
+format characters and case folding) and writes each result into the signed
+action as a boolean parameter. The receipt records it; a detector never
+decides by itself.
+
+| Parameter | Fires on | Rule `init` writes |
+|---|---|---|
+| `detect.secret` | private key blocks, AWS/GitHub/Slack/Anthropic/OpenAI token shapes, `aws_secret_access_key` | `detect-secret`: DENY |
+| `detect.credential_path` | `.ssh/id_`, `.aws/credentials`, `.netrc`, `/etc/shadow`, `.kube/config`, ... | `detect-credential_path`: REQUIRE_APPROVAL |
+| `detect.prompt_injection` | "ignore / disregard / forget / override" + a scope word + "instructions / rules / prompt" within five words | `detect-prompt_injection`: REQUIRE_APPROVAL |
+| `detect.exfiltration` | a pipe into `curl`/`wget`/`nc`/..., or `curl -d @file`, `--upload-file`, `wget --post-file` | `detect-exfiltration`: DENY |
+| `detect.piped_exec` | decoded or downloaded content piped into a shell (`base64 -d \| sh`, `curl ... \| bash`) | `detect-piped_exec`: DENY |
+
+DENY and REQUIRE_APPROVAL take precedence over ALLOW, so a call to an
+allowed tool whose arguments fire a detector is still refused or held.
+Arguments too large to inline are scanned all the same. Add a detector rule
+of your own, scoped or not:
+
+```sh
+praetore-mcp policy deny --id no-secrets-to-slack --server slack --detect secret
+praetore-mcp policy require-approval --id hold-injection --detect prompt_injection
+```
+
+A `detect.<name>` condition must name one of the five detectors and be
+`Exact` `true` or `false`; `wrap --mode enforce` refuses to load any other,
+and `policy check` reports it. A home created before this release has no
+`detect-*` rules; `policy coverage` says so and prints the command to add one.
+
+### Response inspection
+
+What a server returns can carry an attack the call did not: a fetched page
+with hidden instructions, a file with a key in it. Response inspection is
+off by default. Turn it on per home:
+
+```sh
+praetore-mcp policy inspect-results
+```
+
+It declares the action type `mcp.tools/result` and adds
+`allow-tool-results` and one DENY rule per detector
+(`detect-result-secret`, `detect-result-prompt_injection`,
+`detect-result-exfiltration`, `detect-result-piped_exec`). From then on
+`wrap` evaluates the response to every forwarded `tools/call` before the
+client reads it, and journals a receipt for it. The receipt carries the
+server, the tool, the evidence id of the call's receipt, the response's
+SHA-256 and size, and every `detect.<name>` result over the whole response
+(result or error). The response itself is not kept.
+
+| Decision | enforce | observe |
+|---|---|---|
+| ALLOW | relayed unchanged | relayed unchanged |
+| DENY | replaced by a tool error `Response withheld by PRÆTORE. Evidence id: ...` | relayed, with a warning |
+| no decision, or the receipt could not be written | withheld | withheld |
+
+A response rule decides on the response, not the call:
+
+```sh
+praetore-mcp policy deny --id no-keys-from-fetch --result --tool fetch --detect secret
+```
+
+`--result` takes DENY and ALLOW only (a response cannot wait for approval)
+and refuses `--arg-*` (a response has no arguments); enforce and
+`policy check` refuse a hand-written rule that does either. On a home that
+did not inspect responses, the first `--result` rule also adds what
+`policy inspect-results` adds, so a declared `mcp.tools/result` always has
+its ALLOW rule. A server line that is not strict JSON (invalid, or with a
+duplicated key) while calls are pending is dropped in enforce, and each
+pending call it names gets the withheld error. Responses are matched to
+calls by JSON-RPC id, with a number matched by value (`1` and `1.0` are
+one id). The flow and its invariant are in
+[`docs/formal/ResultInspection.tla`](../../docs/formal/ResultInspection.tla).
+
 ## Message handling
 
 * Messages are newline-delimited JSON-RPC 2.0 (the MCP stdio transport). All
@@ -806,7 +1004,9 @@ Things to know:
   it can be read, as above, otherwise `null`). Observe
   forwards them unchanged, warns with the SHA-256 and the length of the
   line, and evaluates and records **every**
-  `tools/call` reading it can find. Three kinds are detected:
+  `tools/call` reading it can find. If the receipt of one of those readings
+  cannot be recorded, observe refuses the whole line instead. Three kinds
+  are detected:
   * **Bare carriage returns.** The proxy frames on `\n`, and JSON treats
     `\r` as whitespace. Universal-newline readers end a line at `\r`, `\n`
     or `\r\n`: the MCP Python SDK (`TextIOWrapper`, `newline=None`) and
@@ -858,12 +1058,19 @@ Things to know:
   those keys. This does not stop a process that reads the key files and
   copies them; see the trust model.
 * Errors while evaluating one call after a successful start (clock, replay
-  guard): **enforce refuses the call (fail closed); observe forwards it with
-  a loud stderr warning and no receipt.** Exceptions (G7): an unclassified
+  guard): **both modes refuse the call (fail closed).** A call that was not
+  evaluated has no decision to record, and observe records decisions. The
+  client gets an MCP tool error that says no receipt could be recorded;
+  the stderr line names the mode. The same holds for an unclassified
   action type and any `safety*` tool name that is not exactly a declared
-  Safety action are refused in observe as well, even when the name would
-  fail validation or the line is ambiguous. If a receipt cannot be written,
-  enforce refuses the call; observe forwards it and warns.
+  Safety action (G7), even when the name would fail validation or the line
+  is ambiguous. If a receipt cannot be written (`JournalError::Unavailable`:
+  the journal cannot be read back, locked or appended), **both modes refuse
+  the call** and the reply carries the evidence id; an ambiguous line with
+  such a reading is refused whole. Earlier versions of observe
+  forwarded such calls with a warning and no receipt; a journal that
+  could not be appended but still read back intact then passed `verify`
+  with the heads kept earlier, saying nothing about the calls that ran.
 * Before a receipt is written, its journal line is read back and checked as
   `verify` would check it. If it does not read back as the receipt that was
   signed (for example a float argument that prints as text which parses to
@@ -1041,6 +1248,16 @@ each evidence receipt on its own.
 
 * stdio transport only. HTTP / SSE / Streamable HTTP MCP servers are not
   proxied yet; `install` skips them.
+* Content detectors are deterministic patterns, not a classifier. They
+  see the arguments of a `tools/call` and, with `policy inspect-results`,
+  the server's response to it. An attacker who knows the patterns can
+  phrase around them. They narrow what an allowed tool runs; the ALLOW
+  rules are still the boundary.
+* Response inspection covers responses to forwarded `tools/call` requests
+  only. Requests the server sends on its own (sampling, elicitation),
+  notifications, and the tool descriptions in `tools/list` are relayed
+  unread. A second response with an id already answered is relayed
+  unread.
 * Path checks are point-in-time (TOCTOU). Arguments covered by a
   `PathPrefix` rule are resolved when the proxy decides; the MCP server opens
   the path afterwards. Replacing a directory with a symlink between the two
