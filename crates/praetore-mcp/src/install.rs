@@ -146,6 +146,8 @@ pub enum ChangeKind {
     NotWrapped(String),
     /// `install` added an empty `mcpServers` key to a document without one.
     CreatedKey,
+    /// `install --add` wrote this new stdio entry (then wrapped it).
+    Added(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,7 +181,8 @@ pub struct WrapTarget {
     pub mode: crate::gate::Mode,
 }
 
-fn command_line(entry: &JsonValue) -> String {
+/// The entry as one line, `command args...`, escaped for display.
+pub fn command_line(entry: &JsonValue) -> String {
     let mut parts = vec![
         entry
             .get("command")
@@ -222,7 +225,7 @@ fn is_praetore_command(command: &str) -> bool {
 
 /// A `praetore-mcp wrap -- <command>` entry, before checking which binary
 /// and home it points at.
-fn parsed_wrap(entry: &JsonValue) -> Option<WrappedArgs> {
+pub fn parsed_wrap(entry: &JsonValue) -> Option<WrappedArgs> {
     let command = entry.get("command").and_then(JsonValue::as_str)?;
     if !is_praetore_command(command) {
         return None;
@@ -233,7 +236,7 @@ fn parsed_wrap(entry: &JsonValue) -> Option<WrappedArgs> {
 
 /// The single value of `flag` in `options`, or `None` when it is absent or
 /// repeated.
-fn flag_once<'a>(options: &'a [String], flag: &str) -> Option<&'a str> {
+pub fn flag_once<'a>(options: &'a [String], flag: &str) -> Option<&'a str> {
     let mut value = None;
     let mut index = 0;
     while index < options.len() {
@@ -250,16 +253,33 @@ fn flag_once<'a>(options: &'a [String], flag: &str) -> Option<&'a str> {
     value
 }
 
+/// The running binary as `install` writes it into `command`: its canonical
+/// path, without a Windows verbatim prefix. `doctor` compares against the
+/// same string, so a wrap counts only when it runs this very binary.
+pub fn running_exe() -> Result<String, String> {
+    let exe = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .map_err(|e| format!("cannot locate the praetore-mcp executable: {e}"))?;
+    Ok(strip_verbatim_prefix(
+        exe.to_str()
+            .ok_or("praetore-mcp executable path is not UTF-8")?,
+    ))
+}
+
+/// True when `entry` runs exactly `exe` (a [`running_exe`] string). Another
+/// file named `praetore-mcp`, a relative path or a bare name on `PATH` is
+/// not this binary.
+pub fn runs_exe(entry: &JsonValue, exe: &str) -> bool {
+    entry.get("command").and_then(JsonValue::as_str) == Some(exe)
+}
+
 /// True only when `entry` is a wrap of this install: the command string is
 /// `target.exe` (the canonical binary) and `--dir` / `--mode` equal `target`.
 pub fn is_wrapped(entry: &JsonValue, target: &WrapTarget) -> bool {
-    let Some(command) = entry.get("command").and_then(JsonValue::as_str) else {
-        return false;
-    };
     let Some(parsed) = parsed_wrap(entry) else {
         return false;
     };
-    command == target.exe
+    runs_exe(entry, &target.exe)
         && flag_once(&parsed.options, "--dir") == Some(target.dir.as_str())
         && flag_once(&parsed.options, "--mode") == Some(target.mode.as_str())
 }
@@ -388,6 +408,65 @@ pub fn wrap_config(doc: &mut JsonValue, client: Client, target: &WrapTarget) -> 
     changes
 }
 
+/// A stdio server for `install --add NAME -- <command> [args...]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+/// Adds `server` as a plain stdio entry, for [`wrap_config`] to wrap in the
+/// same run. Returns `None` when the name already runs exactly this command
+/// (raw or wrapped), so running the same `install --add` twice changes
+/// nothing. A name that runs anything else is refused: replacing it would
+/// silently drop a server the person configured.
+pub fn add_server(
+    doc: &mut JsonValue,
+    client: Client,
+    server: &NewServer,
+) -> Result<Option<Change>, String> {
+    let key = client.servers_key();
+    if matches!(doc, JsonValue::Object(_)) && !doc.contains_key(key) {
+        doc.set(key, JsonValue::Object(Vec::new()), None);
+    }
+    let Some(servers) = servers_mut(doc, client) else {
+        return Err(format!("{key:?} is not a JSON object"));
+    };
+    let entry = JsonValue::Object(vec![
+        ("command".to_owned(), JsonValue::string(&server.command)),
+        (
+            "args".to_owned(),
+            JsonValue::Array(server.args.iter().map(JsonValue::string).collect()),
+        ),
+    ]);
+    if let Some((_, existing)) = servers.iter().find(|(name, _)| *name == server.name) {
+        let same = match parsed_wrap(existing) {
+            Some(wrapped) => wrapped.command == server.command && wrapped.args == server.args,
+            None => {
+                existing.get("command").and_then(JsonValue::as_str) == Some(&server.command)
+                    && string_args(existing).as_ref() == Some(&server.args)
+                    && unsupported_reason(existing, client).is_none()
+            }
+        };
+        return if same {
+            Ok(None)
+        } else {
+            Err(format!(
+                "server {} is already defined as `{}`; --add does not replace a server. Remove that entry or pick another name",
+                server.name.shown(),
+                command_line(existing)
+            ))
+        };
+    }
+    let added = command_line(&entry);
+    servers.push((server.name.clone(), entry));
+    Ok(Some(Change {
+        server: server.name.clone(),
+        kind: ChangeKind::Added(added),
+    }))
+}
+
 /// Removes Windows verbatim prefixes that `canonicalize` adds
 /// (`\\?\C:\x` -> `C:\x`, `\\?\UNC\srv\share` -> `\\srv\share`), so
 /// client configs get ordinary paths. Other strings are returned unchanged.
@@ -494,6 +573,12 @@ pub fn render_changes(path: &Path, changes: &[Change]) -> String {
             ChangeKind::CreatedKey => {
                 out.push_str(&format!(
                     "  + {} (key created, empty)\n",
+                    change.server.shown()
+                ));
+            }
+            ChangeKind::Added(command) => {
+                out.push_str(&format!(
+                    "  + {} (added: {command})\n",
                     change.server.shown()
                 ));
             }

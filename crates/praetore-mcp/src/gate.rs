@@ -3,7 +3,8 @@
 
 use crate::journal::{JournalError, VerifiedLine};
 use crate::shown::Show;
-use crate::store::{self, ACTION_TYPE, AUDIENCE, CAPABILITY, Home, LoadedHome};
+use crate::store::{self, ACTION_TYPE, AUDIENCE, CAPABILITY, Home, LoadedHome, RESULT_ACTION_TYPE};
+use crate::unparsed::{UNPARSED_LINE_ACTION_TYPE, UnparsedLine};
 use praetore_core::{
     Action, AgentIdentity, AgentKeyPair, Authority, AuthorizationRequest, ClassifiedAction,
     DecisionOutcome, Evidence, FreshnessError, FreshnessLease, FreshnessProvider,
@@ -64,6 +65,38 @@ impl Mode {
             "observe" => Some(Mode::Observe),
             "enforce" => Some(Mode::Enforce),
             _ => None,
+        }
+    }
+}
+
+/// What the proxy does with a call whose signed decision is DENY. The proxy
+/// test `a_deny_is_blocked_exactly_when_deny_effect_says_so` holds
+/// `proxy::handle_client_line` to this table, and the dashboard describes a
+/// DENY receipt only through it, so the page cannot call "blocked" a call
+/// the proxy forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenyEffect {
+    /// Not forwarded: the wrapped server never saw the call.
+    Blocked,
+    /// Forwarded: observe mode recorded the decision and did not apply it.
+    NotApplied,
+}
+
+impl DenyEffect {
+    /// `unclassified` is [`Verdict::unclassified`]: a call whose action type
+    /// the policy does not declare is refused in both modes (G7).
+    pub fn of(mode: Mode, unclassified: bool) -> Self {
+        match (unclassified, mode) {
+            (true, Mode::Observe | Mode::Enforce) | (false, Mode::Enforce) => Self::Blocked,
+            (false, Mode::Observe) => Self::NotApplied,
+        }
+    }
+
+    /// The word `/api/state` serves for this effect.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::NotApplied => "not_applied",
         }
     }
 }
@@ -155,6 +188,65 @@ pub fn action_type_of(params: &Value) -> String {
 /// this so it can be unit-tested without keys.
 pub trait Evaluator {
     fn evaluate(&mut self, server: &str, params: &Value) -> Result<Verdict, GateError>;
+    /// Signs and journals the receipt of a client line that does not parse
+    /// ([`crate::unparsed`]). The caller decides what happens to the line
+    /// from the mode alone; the verdict only reports the receipt.
+    fn record_unparsed(&mut self, server: &str, line: &UnparsedLine) -> Result<Verdict, GateError>;
+    /// Evaluates and journals the server's response to a forwarded call.
+    /// `Ok(None)` when the policy does not declare [`RESULT_ACTION_TYPE`]:
+    /// responses are then relayed unread.
+    fn evaluate_result(
+        &mut self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Option<Verdict>, GateError>;
+}
+
+/// A `tools/call` request the proxy forwarded, kept until the server
+/// answers it so the answer can be evaluated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForwardedCall {
+    pub id: Value,
+    pub tool: Value,
+    /// The call's receipt. A call forwarded without one (a declared Safety
+    /// action, G7) is not governed, and neither is its response.
+    pub request_evidence: Uuid,
+}
+
+/// Builds the action parameters for a server response: `server`, `tool`,
+/// the call's evidence id, the response's digest and size, and every
+/// `detect.<name>` key computed over the whole response object (result or
+/// error, every key and string). The response itself is not kept inline.
+pub fn build_result_parameters(server: &str, call: &ForwardedCall, response: &Value) -> Value {
+    let bytes = serde_json::to_vec(response).unwrap_or_default();
+    let mut out = Map::new();
+    out.insert("server".into(), Value::String(server.to_owned()));
+    let tool_bytes = serde_json::to_vec(&call.tool).unwrap_or_default();
+    if tool_bytes.len() <= MAX_INLINE_TOOL_BYTES {
+        out.insert("tool".into(), call.tool.clone());
+    } else {
+        out.insert("tool_sha256".into(), Value::String(sha256_hex(&tool_bytes)));
+    }
+    out.insert(
+        "request_evidence_id".into(),
+        Value::String(call.request_evidence.to_string()),
+    );
+    out.insert(
+        "response_kind".into(),
+        Value::String(
+            if response.get("error").is_some() {
+                "error"
+            } else {
+                "result"
+            }
+            .into(),
+        ),
+    );
+    out.insert("response_sha256".into(), Value::String(sha256_hex(&bytes)));
+    out.insert("response_bytes".into(), json!(bytes.len()));
+    crate::detect::scan(response).write_into(&mut out);
+    Value::Object(out)
 }
 
 /// Builds the action parameters for a `tools/call`.
@@ -171,6 +263,10 @@ pub trait Evaluator {
 pub fn build_parameters(server: &str, params: &Value, digest_only: bool) -> Value {
     let tool = params.get("name").cloned().unwrap_or(Value::Null);
     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+    // Detectors read the full arguments in both forms: the digest form
+    // still carries every `detect.<name>` key, so oversized arguments are
+    // scanned like any other.
+    let findings = crate::detect::scan(&arguments);
     let mut out = Map::new();
     out.insert("server".into(), Value::String(server.to_owned()));
 
@@ -198,6 +294,7 @@ pub fn build_parameters(server: &str, params: &Value, digest_only: bool) -> Valu
         out.insert("arguments_bytes".into(), json!(argument_bytes.len()));
         out.insert("arguments_omitted".into(), Value::Bool(true));
     }
+    findings.write_into(&mut out);
     Value::Object(out)
 }
 
@@ -1027,16 +1124,9 @@ impl Gate {
             ..
         } = store::load(home)?;
         if mode == Mode::Enforce {
-            let dotted = crate::policy::literal_dotted_argument_rules(&policy);
-            if !dotted.is_empty() {
-                let listed = dotted
-                    .iter()
-                    .map(|(id, key)| format!("rule {id:?} condition {key:?}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                return Err(format!(
-                    "refusing to load policy: {listed} matches a literal top-level argument key (nested fields are not supported)"
-                ));
+            let refusals = crate::policy::enforce_refusals(&policy);
+            if !refusals.is_empty() {
+                return Err(format!("refusing to load policy: {}", refusals.join("; ")));
             }
         }
         let policy_digest = policy.digest().map_err(|e| format!("policy digest: {e}"))?;
@@ -1178,6 +1268,76 @@ impl Gate {
         self.engine.evaluate(request).map_err(failed)
     }
 
+    /// Whether the policy declares [`RESULT_ACTION_TYPE`], so responses to
+    /// forwarded calls are evaluated.
+    pub fn inspects_results(&self) -> bool {
+        self.engine.policy().action_classes.get(RESULT_ACTION_TYPE)
+            == Some(&praetore_core::ActionClass::Mission)
+    }
+
+    /// The attested evidence for a server response, not journaled.
+    pub fn result_evidence(
+        &self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Evidence, GateError> {
+        let failed =
+            |e: praetore_core::PraetoreError| GateError::Failed(format!("{}: {e}", e.code()));
+        let action = Action::new(
+            RESULT_ACTION_TYPE,
+            Some(server.to_owned()),
+            build_result_parameters(server, call, response),
+        )
+        .map_err(failed)?
+        .with_capability(CAPABILITY);
+        let action = self
+            .engine
+            .policy()
+            .classify(action)
+            .and_then(ClassifiedAction::into_mission)
+            .map_err(failed)?;
+        let request = self.signed(
+            AuthorizationRequest::new(self.agent.clone(), self.authority.clone(), action)
+                .map_err(failed)?,
+            None,
+            None,
+        )?;
+        self.engine.evaluate(request).map_err(failed)
+    }
+
+    /// The signed DENY receipt of an unparseable client line, not journaled.
+    /// Its action type is never classified: the engine refuses it with the
+    /// unclassified-action guard, whatever the rules say. A policy that
+    /// declares the type gets an error here, never a decision.
+    pub fn unparsed_evidence(
+        &self,
+        server: &str,
+        line: &UnparsedLine,
+    ) -> Result<Evidence, GateError> {
+        let failed =
+            |e: praetore_core::PraetoreError| GateError::Failed(format!("{}: {e}", e.code()));
+        let action = Action::new(
+            UNPARSED_LINE_ACTION_TYPE,
+            Some(server.to_owned()),
+            line.parameters(server, self.mode),
+        )
+        .map_err(failed)?
+        .with_capability(CAPABILITY);
+        let action = self.engine.policy().unclassified(action).map_err(failed)?;
+        let request = self.signed(
+            AuthorizationRequest::new_unclassified(
+                self.agent.clone(),
+                self.authority.clone(),
+                action,
+            )
+            .map_err(failed)?,
+            None,
+            None,
+        )?;
+        self.engine.refuse_unclassified(request).map_err(failed)
+    }
+
     /// Adds the proxy context and signs the v2 intent with the agent key.
     fn signed<A: praetore_core::RequestAction>(
         &self,
@@ -1236,6 +1396,26 @@ fn unclassified_action_type(server: &str, params: &Value) -> String {
 pub const UNCLASSIFIED_TOOL_ACTION_TYPE: &str = "praetore-mcp unclassified tool name";
 
 impl Evaluator for Gate {
+    fn record_unparsed(&mut self, server: &str, line: &UnparsedLine) -> Result<Verdict, GateError> {
+        let evidence = self.unparsed_evidence(server, line)?;
+        let journaled = self.journal.record(&evidence);
+        Ok(verdict_from(&evidence, journaled))
+    }
+
+    fn evaluate_result(
+        &mut self,
+        server: &str,
+        call: &ForwardedCall,
+        response: &Value,
+    ) -> Result<Option<Verdict>, GateError> {
+        if !self.inspects_results() {
+            return Ok(None);
+        }
+        let evidence = self.result_evidence(server, call, response)?;
+        let journaled = self.journal.record(&evidence);
+        Ok(Some(verdict_from(&evidence, journaled)))
+    }
+
     fn evaluate(&mut self, server: &str, params: &Value) -> Result<Verdict, GateError> {
         let evidence = self.evaluate_evidence(server, params)?;
         if self.mode != Mode::Enforce
@@ -1295,14 +1475,20 @@ impl Evaluator for Gate {
     }
 }
 
+/// True for the signed DENY of a call whose action type the policy does not
+/// declare (engine guard `unclassified_action`).
+pub fn is_unclassified(evidence: &Evidence) -> bool {
+    evidence.decision.outcome == DecisionOutcome::Deny
+        && evidence.decision.decided_by()
+            == Some(&praetore_core::DecidedBy::engine_guard(
+                praetore_core::UNCLASSIFIED_ACTION_GUARD,
+            ))
+}
+
 pub fn verdict_from(evidence: &Evidence, journaled: Result<PathBuf, JournalError>) -> Verdict {
     let outcome = evidence.decision.outcome;
     Verdict {
-        unclassified: outcome == DecisionOutcome::Deny
-            && evidence.decision.decided_by()
-                == Some(&praetore_core::DecidedBy::engine_guard(
-                    praetore_core::UNCLASSIFIED_ACTION_GUARD,
-                )),
+        unclassified: is_unclassified(evidence),
         outcome,
         evidence_id: evidence.evidence_id,
         rule_ids: evidence
