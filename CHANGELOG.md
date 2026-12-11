@@ -84,6 +84,31 @@
 
 ### Fixed
 
+- **praetore: the key and token files of a demo directory are read from one
+  open descriptor.** `read_secret` (`issuer.key`, `evidence-attester.key`,
+  `execution-attester.key`, `approver.key` and the two API token files)
+  checked the path with `metadata`, which follows a symbolic link, did not
+  check the owner, and then read the file again by path. It now uses the
+  reader of the safety namespace key and of the gateway service: the file
+  is opened with `O_NOFOLLOW`, checked on that descriptor (a regular file
+  owned by the current user, mode `0600` or `0400`, at most 128 bytes) and
+  read through it. A symbolic link at a key's name is refused with a
+  message that names the file and the cause. `config.json`, `policy.json`,
+  `issuer-pin.json` and `approver-pin.json` are read through one
+  descriptor too, with their size limit enforced while reading.
+
+- **praetore-mcp: `policy deny|require-approval|allow --arg-path-prefix`
+  writes the resolved path.** A prefix that exists and goes through a
+  symlink (`/tmp/x` on macOS) was written as given, with a warning that
+  asked to remove the rule and add it again: as written, an ALLOW rule never
+  matched. The command now writes the path the prefix resolves to and
+  prints a note. `policy check` still warns about such a prefix in a policy
+  edited by hand.
+
+- **praetore-mcp: `verify` on a home that does not exist says so.** It
+  printed `cannot read .../attester-public-key.hex`; it now says the home is
+  not initialized and prints the `init` command. Exit code 2, as before.
+
 - **Sandbox: every directory on the way to the target must satisfy the
   root's rule, and an effect whose directory left the root is never
   `confirmed` (T-013B).** The gateway checked owner, mode and (macOS) ACL
@@ -123,18 +148,6 @@
   `praetore_core::display::is_invisible` names (the workspace's one rule,
   G7), which also covers every space other than U+0020. The supervisor's
   ASCII allowlist already refused them; its own list is removed.
-
-- **praetore-mcp: `policy deny|require-approval|allow --arg-path-prefix`
-  writes the resolved path.** A prefix that exists and goes through a
-  symlink (`/tmp/x` on macOS) was written as given, with a warning that
-  asked to remove the rule and add it again: as written, an ALLOW rule never
-  matched. The command now writes the path the prefix resolves to and
-  prints a note. `policy check` still warns about such a prefix in a policy
-  edited by hand.
-
-- **praetore-mcp: `verify` on a home that does not exist says so.** It
-  printed `cannot read .../attester-public-key.hex`; it now says the home is
-  not initialized and prints the `init` command. Exit code 2, as before.
 
 - **praetore-mcp dashboard: a DENY that observe forwarded is no longer
   shown as blocked.** The home counted every DENY receipt under "Blocked"
