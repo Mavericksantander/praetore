@@ -9,6 +9,81 @@
   },
   "rules": [
     {
+      "id": "detect-secret",
+      "action_type": "mcp.tools/call",
+      "effect": "Deny",
+      "required_capability": "mcp:tools/call",
+      "target": null,
+      "parameter_conditions": [
+        {
+          "key": "detect.secret",
+          "operator": "Exact",
+          "expected": true
+        }
+      ],
+      "context_conditions": []
+    },
+    {
+      "id": "detect-credential_path",
+      "action_type": "mcp.tools/call",
+      "effect": "Deny",
+      "required_capability": "mcp:tools/call",
+      "target": null,
+      "parameter_conditions": [
+        {
+          "key": "detect.credential_path",
+          "operator": "Exact",
+          "expected": true
+        }
+      ],
+      "context_conditions": []
+    },
+    {
+      "id": "detect-prompt_injection",
+      "action_type": "mcp.tools/call",
+      "effect": "Deny",
+      "required_capability": "mcp:tools/call",
+      "target": null,
+      "parameter_conditions": [
+        {
+          "key": "detect.prompt_injection",
+          "operator": "Exact",
+          "expected": true
+        }
+      ],
+      "context_conditions": []
+    },
+    {
+      "id": "detect-exfiltration",
+      "action_type": "mcp.tools/call",
+      "effect": "Deny",
+      "required_capability": "mcp:tools/call",
+      "target": null,
+      "parameter_conditions": [
+        {
+          "key": "detect.exfiltration",
+          "operator": "Exact",
+          "expected": true
+        }
+      ],
+      "context_conditions": []
+    },
+    {
+      "id": "detect-piped_exec",
+      "action_type": "mcp.tools/call",
+      "effect": "Deny",
+      "required_capability": "mcp:tools/call",
+      "target": null,
+      "parameter_conditions": [
+        {
+          "key": "detect.piped_exec",
+          "operator": "Exact",
+          "expected": true
+        }
+      ],
+      "context_conditions": []
+    },
+    {
       "id": "allow-read-text-file",
       "action_type": "mcp.tools/call",
       "effect": "Allow",

@@ -225,7 +225,14 @@ def main():
     )
     check("init", run(binary, "init", "--dir", home).returncode == 0)
     with open(os.path.join(home, "policy.json"), encoding="utf-8") as handle:
-        check("init writes no rules (default deny)", json.load(handle).get("rules") == [])
+        rules = json.load(handle).get("rules")
+    detectors = ["secret", "credential_path", "prompt_injection", "exfiltration", "piped_exec"]
+    check(
+        "init writes the content detector rules and no ALLOW rule (default deny)",
+        sorted(rule["id"] for rule in rules) == sorted(f"detect-{d}" for d in detectors)
+        and all(rule["effect"] != "Allow" for rule in rules),
+        json.dumps([(rule["id"], rule["effect"]) for rule in rules]),
+    )
     check(
         "policy allow read_text_file",
         run(binary, "policy", "allow", "--id", "allow-read", "--server", "filesystem",
