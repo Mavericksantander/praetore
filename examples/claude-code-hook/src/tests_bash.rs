@@ -1185,3 +1185,38 @@ fn brace_expansions_and_globs_cannot_hide_a_path_or_a_push() {
     let verdict = p.bash(None, "cat 'src/{a,b}.rs' src/\\*.rs");
     assert_eq!(verdict.outcome, DecisionOutcome::Allow, "{verdict:?}");
 }
+
+/// Residual of the state-read guard (audit n14): it covers the file tools
+/// Read, Grep and Glob. A Bash command of the main session that names a
+/// file under the hook state directory is not denied by the guard: it is
+/// held for approval by approval-command-touches-protected-path, like any
+/// other protected path, so an approval lets the command read the keys.
+/// This test pins that behavior; subagents are denied Bash.
+#[test]
+fn a_bash_command_of_main_naming_the_state_directory_is_held_not_denied() {
+    let p = Project::new("bash-state");
+    for command in [
+        "cat .claude/praetore/attester.key".to_string(),
+        format!("cat {}/attester.key", p.state.display()),
+        format!("base64 {}/agents/main.key", p.state.display()),
+    ] {
+        let verdict = p.bash(None, &command);
+        assert_eq!(
+            verdict.outcome,
+            DecisionOutcome::RequireApproval,
+            "{command}: {verdict:?}"
+        );
+        assert_eq!(
+            verdict.rule.as_deref(),
+            Some("approval-command-touches-protected-path"),
+            "{command}"
+        );
+        assert_eq!(
+            hook_output(&verdict).unwrap()["hookSpecificOutput"]["permissionDecision"],
+            "ask",
+            "{command}"
+        );
+    }
+    let verdict = p.bash(Some("coder"), "cat .claude/praetore/attester.key");
+    assert_eq!(verdict.outcome, DecisionOutcome::Deny, "{verdict:?}");
+}
