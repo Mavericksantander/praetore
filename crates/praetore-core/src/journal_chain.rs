@@ -1632,4 +1632,96 @@ mod tests {
             Err(ChainError::Malformed { line: 0 })
         ));
     }
+
+    /// Residual of the canonical byte check (audit n14): it covers receipt
+    /// lines and a range's anchor, not record lines of a database chain nor
+    /// the database_head line of a tenant chain. The same JSON in another
+    /// byte form (a space after the colon, another key order) still verifies
+    /// there, also with the expected head. This test pins the current
+    /// behavior so the follow-up that extends the check flips it on purpose.
+    /// A duplicated key is malformed for every kind of line.
+    #[test]
+    fn record_and_database_head_lines_in_another_byte_form_still_verify() {
+        let attester = EvidenceAttesterKey::from_secret_bytes(&[7; 32]);
+        let pin = attester.public_key().unwrap();
+        let (database, db_head) = database_chain(&attester, 2);
+        let lines: Vec<&str> = database.lines().collect();
+        assert!(verify_journal(&database, &pin, None, Some(&db_head.head), None).is_ok());
+        let spaced = lines[1].replacen("{\"seq\":1,", "{\"seq\": 1,", 1);
+        let reordered = {
+            let value: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(lines[1]).unwrap();
+            let parts: Vec<String> = value
+                .iter()
+                .rev()
+                .map(|(key, value)| format!("{}: {value}", serde_json::Value::from(key.as_str())))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        };
+        let duplicated = lines[1].replacen("{\"seq\":1,", "{\"seq\":1,\"seq\":1,", 1);
+        for rewritten in [&spaced, &reordered] {
+            assert_ne!(rewritten, lines[1]);
+            let original: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+            let value: serde_json::Value = serde_json::from_str(rewritten).unwrap();
+            assert_eq!(value, original, "the rewrite must be the same JSON");
+            let text = format!("{}\n{rewritten}\n", lines[0]);
+            assert!(
+                verify_journal(&text, &pin, None, Some(&db_head.head), None).is_ok(),
+                "record line: {rewritten}"
+            );
+        }
+        let text = format!("{}\n{duplicated}\n", lines[0]);
+        assert!(matches!(
+            verify_journal(&text, &pin, None, Some(&db_head.head), None),
+            Err(ChainError::Malformed { line: 1 })
+        ));
+
+        let receipt_pin = set_03_pin();
+        let receipts: Vec<Evidence> = SET_03_CHAIN
+            .lines()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                Evidence::from_json(&value["evidence"].to_string()).unwrap()
+            })
+            .collect();
+        let mut exporter = ChainExporter::new(&receipt_pin);
+        exporter.push_database_head(&db_head.into()).unwrap();
+        for receipt in &receipts {
+            exporter.push(receipt).unwrap();
+        }
+        let (tenant, head) = exporter.finish().unwrap();
+        let tenant_lines: Vec<&str> = tenant.lines().collect();
+        assert!(tenant_lines[0].contains("\"database_head\":{"));
+        assert!(verify_journal(&tenant, &receipt_pin, None, Some(&head.head), None).is_ok());
+        for rewritten in [
+            tenant_lines[0].replacen("{\"seq\":0,", "{ \"seq\":0,", 1),
+            tenant_lines[0].replacen("\"database_head\":{", "\"database_head\": {", 1),
+        ] {
+            assert_ne!(rewritten, tenant_lines[0]);
+            let original: serde_json::Value = serde_json::from_str(tenant_lines[0]).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
+            assert_eq!(value, original, "the rewrite must be the same JSON");
+            let mut text = rewritten.clone();
+            for line in &tenant_lines[1..] {
+                text.push('\n');
+                text.push_str(line);
+            }
+            text.push('\n');
+            assert!(
+                verify_journal(&text, &receipt_pin, None, Some(&head.head), None).is_ok(),
+                "database_head line: {rewritten}"
+            );
+        }
+        let duplicated = tenant_lines[0].replacen("{\"seq\":0,", "{\"seq\":0,\"seq\":0,", 1);
+        let mut text = duplicated;
+        for line in &tenant_lines[1..] {
+            text.push('\n');
+            text.push_str(line);
+        }
+        text.push('\n');
+        assert!(matches!(
+            verify_journal(&text, &receipt_pin, None, Some(&head.head), None),
+            Err(ChainError::Malformed { line: 0 })
+        ));
+    }
 }
