@@ -746,3 +746,54 @@ mod tests {
         assert!(table.contains("\\u{1b"), "{table}");
     }
 }
+
+#[cfg(test)]
+mod head_anchor_gap_tests {
+    use super::*;
+    use crate::gate::Evaluator;
+
+    /// T-016-B3 (brecha). Tres llamadas denegadas por defecto dejan tres
+    /// recibos encadenados. Quien controla el home borra el último. Sin un
+    /// head guardado fuera, `verify` no tiene con qué comparar: hoy el
+    /// resultado es UNANCHORED, sin falla. El criterio de T-016-B3 pide que
+    /// el truncado al final se detecte sin un head externo, así que este
+    /// test exige una falla y hoy falla (rojo a propósito).
+    #[test]
+    fn a_journal_truncated_at_the_end_is_detected_without_an_external_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let home = Home::new(root.join("home"));
+        store::init(&home).unwrap();
+        let mut gate = gate::Gate::load(&home, Mode::Enforce).unwrap();
+        for n in 0..3 {
+            let params = serde_json::json!({"name": "echo", "arguments": {"n": n}});
+            gate.evaluate("fake", &params).unwrap();
+        }
+        drop(gate);
+        let before = verify_journal(&home, None).unwrap();
+        assert_eq!(before.total, 3, "{:?}", before.failures);
+        assert!(before.failures.is_empty(), "{:?}", before.failures);
+
+        // Truncado al final: se quita la última línea del último archivo.
+        let files = journal::journal_files(&home.receipts_dir()).unwrap();
+        let last = files.last().unwrap();
+        let text = fs::read_to_string(last).unwrap();
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.pop().unwrap();
+        let mut kept = lines.join("\n");
+        if !kept.is_empty() {
+            kept.push('\n');
+        }
+        fs::write(last, kept).unwrap();
+
+        let after = verify_journal(&home, None).unwrap();
+        assert_eq!(after.total, 2, "{:?}", after.failures);
+        assert_eq!(
+            after.assurance(),
+            Assurance::Failed,
+            "truncado al final no detectado sin head externo: failures={:?}, assurance={:?}",
+            after.failures,
+            after.assurance()
+        );
+    }
+}
