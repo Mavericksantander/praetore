@@ -189,6 +189,12 @@ What each command does:
    read of `.env` (DENY by default, not forwarded; Claude Code gets
    `Denied by PRÆTORE`).
 
+This governs the filesystem server, not Claude Code: its own `Read` and
+`Bash` can still open `.env`, with no receipt. `praetore-mcp doctor` says
+which servers are governed, in which mode, and what is not covered. For
+Claude Code's own tools see the example hook in
+[`examples/claude-code-hook`](../../examples/claude-code-hook/README.md).
+
 `verify` prints `UNANCHORED 2 receipts: 2 verified, 0 failed` and exits 3,
 not 0: every check passed, but nothing outside this machine says the journal
 was not rewritten or cut. Keep the head it prints somewhere this machine
@@ -502,8 +508,8 @@ praetore-mcp doctor [--dir DIR] [--client claude-code] [--project PATH]
 For each server the policy of DIR governs (the distinct `target` values of
 its rules, plus every entry wrapped for DIR in any scope), `doctor`
 resolves the definition Claude Code runs in the project (default: the
-current directory) and says whether it is a `wrap` for this home, mode and
-name. Claude Code runs the whole entry from the highest scope that defines
+current directory) and says whether it is a `wrap` for this home and name,
+and in which mode. Claude Code runs the whole entry from the highest scope that defines
 the name, nothing is merged: `managed-mcp.json` (`/Library/Application
 Support/ClaudeCode/` on macOS, `/etc/claude-code/` on Linux; when it
 exists only its servers load), local scope
@@ -519,21 +525,24 @@ One line per server, `OK`, `FAIL` or `WARN` first, then the scope that
 wins, its file and its command:
 
 ```text
-OK   filesystem: user scope (/Users/me/.claude.json) runs /usr/local/bin/praetore-mcp wrap --dir /Users/me/.praetore/mcp --name filesystem --mode observe -- npx -y @modelcontextprotocol/server-filesystem /tmp
+OK   filesystem: user scope (/Users/me/.claude.json) runs /usr/local/bin/praetore-mcp wrap --dir /Users/me/.praetore/mcp --name filesystem --mode enforce -- npx -y @modelcontextprotocol/server-filesystem /tmp
+     mode enforce: DENY is not forwarded
 WARN filesystem: project scope (/Users/me/repo/.mcp.json, not approved yet) runs npx -y @modelcontextprotocol/server-filesystem /tmp: a raw definition; it wins over the wrapped one the moment the project's servers are approved
 FAIL git: local scope (/Users/me/.claude.json) runs uvx mcp-server-git: NOT governed (raw definition from local scope)
      fix: claude mcp remove git -s local
 summary: 2 server(s): 1 governed, 1 not governed, 0 not defined, 1 warning(s)
+not covered: Claude Code's own tools (Read, Write, Edit, Bash and the rest) never pass through praetore-mcp: no rule above applies to them and they leave no receipt
 ```
 
-`FAIL` is a raw definition, a wrap for another home, mode or name, or a
-policy target with no definition; each one ends with the command that
+`FAIL` is a raw definition, a wrap for another home or name, one that is
+not in the `--mode` you ask for, or a policy target with no definition; each one ends with the command that
 fixes it (`claude mcp remove NAME -s SCOPE` when a wrap sits below it,
 otherwise the `install` line for that file). `WARN` is a raw definition
 below the winner, a `.mcp.json` entry not approved yet (it becomes the
 winner the moment the user approves it) and `enableAllProjectMcpServers`
-in any of the files above. Exit 0 when every winner is a wrap for DIR and
-`--mode` (default observe), 1 on any `FAIL`, 2 on a usage error or a file
+in any of the files above. Exit 0 when every winner is a wrap for DIR (in
+`--mode`, if you pass it; without it either mode is accepted and printed,
+and a fix keeps the mode the entry has), 1 on any `FAIL`, 2 on a usage error or a file
 that is not strict JSON. `doctor` reads files and writes nothing.
 `--claude-config FILE` names the `~/.claude.json` to read (the tests use
 it; `CLAUDE_CONFIG_DIR` is not followed). `claude-code` is the only client

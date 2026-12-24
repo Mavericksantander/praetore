@@ -226,9 +226,9 @@ settings.local.json; disabledMcpjsonServers rejects it), then user scope
 only, so a raw entry above a wrapped one runs the server with no policy
 and no receipt while `verify` still passes.
 
-One line per server: OK (the winner is a wrap for DIR, this mode and this
-name), FAIL (a raw definition, a wrap for another home, mode or name, or
-no definition) or WARN (a raw definition below the winner, a project
+One line per server: OK (the winner is a wrap for DIR under this name; the
+next line says its mode), FAIL (a raw definition, a wrap for another home
+or name, one not in the --mode asked for, or no definition) or WARN (a raw definition below the winner, a project
 entry not approved yet, enableAllProjectMcpServers). Every FAIL ends with
 the command that fixes it (`claude mcp remove NAME -s SCOPE`, or install).
 doctor reads files and writes nothing.
@@ -239,11 +239,12 @@ doctor reads files and writes nothing.
   --project PATH       the project directory (default: the current directory)
   --claude-config FILE the ~/.claude.json to read (default ~/.claude.json;
                        CLAUDE_CONFIG_DIR is not followed)
-  --mode MODE          the mode the wraps must have (default observe)
+  --mode MODE          the mode the wraps must have (default: either one; doctor
+                       says which, and its fixes keep the mode an entry has)
 
-Exit code: 0 when every server's winning definition is a wrap for DIR and
-MODE, 1 when one is raw, wrapped for another home, mode or name, or not
-defined, 2 on a usage error or a file that is not strict JSON.";
+Exit code: 0 when every server's winning definition is a wrap for DIR (and
+in MODE, if given), 1 when one is raw, wrapped for another home, mode or
+name, or not defined, 2 on a usage error or a file that is not strict JSON.";
 
 const RECEIPTS_HELP: &str = "Usage: praetore-mcp receipts [--dir DIR] [--tail N]
 
@@ -1097,7 +1098,11 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
         ));
     }
     let home = parsed.home()?;
-    let mode = parsed.mode()?;
+    // Without --mode either mode is accepted and reported.
+    let mode = match parsed.value("--mode") {
+        None => None,
+        Some(_) => Some(parsed.mode()?),
+    };
     let policy = store::load_policy(&home)?;
     let project = match parsed.value("--project") {
         Some(path) => store::resolve_home(Some(Path::new(path)))?,
@@ -1155,7 +1160,7 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
     println!(
         "doctor: client claude-code, home {} (mode {}), project {}",
         home.root.shown(),
-        mode.as_str(),
+        mode.map_or("any", Mode::as_str),
         project.shown()
     );
     let source = |file: &Option<(PathBuf, JsonValue)>| {

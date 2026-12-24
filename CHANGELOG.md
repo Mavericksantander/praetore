@@ -181,6 +181,14 @@
   prints a note. `policy check` still warns about such a prefix in a policy
   edited by hand.
 
+- **praetore-mcp: `doctor` no longer fails a server in enforce.** Without
+  `--mode` it expected observe, so after the Claude Code quickstart, which
+  installs in enforce, it exited 1 with `NOT governed by this home` and
+  printed the commands that reinstall the server in observe. Without
+  `--mode` it now accepts both modes and prints which one each server runs
+  in, and a fix keeps the mode the entry has. Its last line says that Claude
+  Code's own tools are not covered. The quickstart test runs `doctor`.
+
 - **praetore-mcp: `verify` on a home that does not exist says so.** It
   printed `cannot read .../attester-public-key.hex`; it now says the home is
   not initialized and prints the `init` command. Exit code 2, as before.

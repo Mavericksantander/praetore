@@ -283,6 +283,23 @@ fn the_readme_quickstart_reaches_two_verified_receipts_from_an_empty_home() {
         assert!(out.status.success(), "{}", shown(line, &out));
     }
 
+    // Not a quickstart command: `doctor` with no options must agree with
+    // what the quickstart just set up. It used to fail an enforce wrap and
+    // print the commands that reinstall it in observe.
+    let doctor = "praetore-mcp doctor";
+    let out = sandbox.run(doctor);
+    assert_eq!(out.status.code(), Some(0), "{}", shown(doctor, &out));
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        report.contains("OK   filesystem: ") && report.contains("     mode enforce: "),
+        "{report}"
+    );
+    assert!(!report.contains("fix:"), "{report}");
+    assert!(
+        report.contains("not covered: Claude Code's own tools"),
+        "{report}"
+    );
+
     // What Claude Code does between the setup and `verify`.
     // Claude Code names files by the resolved path of its working directory.
     let project = fs::canonicalize(&sandbox.project).unwrap();
