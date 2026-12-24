@@ -472,7 +472,7 @@ test("a pending call is an unsigned notice, apart from its signed receipt", asyn
   assert.ok(notice, texts.map((t) => t.text).join("\n"));
   assert.equal(notice.color, tokens["--ask"]);
   // The card for the notice says it is not signed, with the commands.
-  const card = p.text("live-rest");
+  const card = p.text("view-home");
   assert.ok(card.includes("Sin firma"), card);
   assert.ok(card.includes(state.pending[0].commands.approve), card);
   // On the chain, the mark is the receipt's.
@@ -496,12 +496,12 @@ test("the approval card shows and copies the server's commands unchanged", async
   assert.ok(approve.endsWith(" --dir /home/user/.praetore/mcp"), approve);
   const p = page({ now: pendingNow() });
   await p.start(state);
-  const root = p.byId.get("live-rest");
+  const root = p.byId.get("view-home");
   const shown = root.all().find((n) => n.tagName === "PRE" && n.textContent.includes(" approve "));
-  assert.ok(shown, p.text("live-rest"));
+  assert.ok(shown, p.text("view-home"));
   assert.equal(shown.textContent, `${approve}\n${reject}`);
   const [button] = nodesWithText(root, "Copiar comando para aprobar");
-  assert.ok(button, p.text("live-rest"));
+  assert.ok(button, p.text("view-home"));
   await button.listeners.get("click")[0]();
   assert.deepEqual(p.copied, [approve]);
   assert.equal(p.copied[0], shown.textContent.split("\n")[0], "copied = first line shown");
@@ -512,7 +512,7 @@ test("the approval card says when it expires in local time, with UTC and what is
   const expires = state.pending[0].expires_at;
   const p = page({ now: Date.parse(expires) - (9 * 60 + 40) * 1000 });
   await p.start(state);
-  const card = p.text("live-rest");
+  const card = p.text("view-home");
   const utc = `${expires.slice(0, 19).replace("T", " ")} UTC`;
   const local = new Date(expires).toLocaleString("es", {
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
@@ -824,6 +824,48 @@ test("the live caption says how many rows it shows and from when, in each view",
   assert.ok(caption.endsWith(`Se muestran las 12 más recientes, desde ${localEs(recent[11].decided_at)}.`), caption);
 });
 
+test("the home shows the call waiting for a person first, then the counts", async () => {
+  const state = fixture("pending");
+  const p = page({ hash: "#/home", now: pendingNow() });
+  await p.start(state);
+  const home = p.text("view-home");
+  const decide = home.indexOf("Por decidir (1, sin firma)");
+  assert.ok(decide >= 0, home);
+  assert.ok(home.includes(state.pending[0].commands.approve), home);
+  assert.ok(decide < home.indexOf("Permitidas"), home);
+  assert.ok(decide < home.indexOf("Últimas decisiones"), home);
+  assert.equal(p.text("nav-badge"), "1");
+  assert.equal(p.byId.get("nav-badge").hidden, false);
+});
+
+test("with nothing waiting the home has no section to decide and says so in the count", async () => {
+  const p = page({ hash: "#/home" });
+  await p.start(fixture("healthy"));
+  const home = p.text("view-home");
+  assert.ok(!home.includes("Por decidir"), home);
+  assert.ok(home.includes("Pendientes0Nada por decidir."), home);
+  assert.equal(p.byId.get("nav-badge").hidden, true);
+});
+
+test("the home lists the eight newest decisions; the live list keeps them all", async () => {
+  const base = fixture("healthy");
+  const now = Date.parse("2026-01-01T00:00:00Z");
+  const sample = base.recent.find((r) => !r.parse_error);
+  const recent = Array.from({ length: 12 }, (_, i) => {
+    const r = structuredClone(sample);
+    r.evidence_id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+    r.decided_at = new Date(now - (i + 1) * 30_000).toISOString().replace(/\.\d+Z$/, "Z");
+    return r;
+  });
+  const state = { ...structuredClone(base), recent, summary: { ...base.summary, total: 12 } };
+  const p = page({ hash: "#/home", now });
+  await p.start(state);
+  const rows = (id) => p.byId.get(id).all().filter((n) => n.tagName === "LI").map((n) => n.getAttribute("data-evidence-id"));
+  assert.deepEqual(rows("view-home"), recent.slice(0, 8).map((r) => r.evidence_id));
+  p.byId.get("live-list").listeners.get("click")[0]();
+  assert.deepEqual(rows("hud-list"), recent.map((r) => r.evidence_id));
+});
+
 test("the live list shows when the person decided an approved call, not when it was held", async () => {
   const state = fixture("pending");
   const held = state.recent.find((r) => r.decision === "REQUIRE_APPROVAL");
@@ -867,7 +909,7 @@ test("an approval that expired undecided reads Expired in the visual and the lis
   const texts = drawn(p, "hud").map((t) => t.text);
   assert.ok(texts.includes("Vencida"), texts.join(" | "));
   assert.ok(!texts.some((t) => t.includes("Esperando decisión") || t.startsWith("pendiente")), texts.join(" | "));
-  assert.ok(p.text("live-rest").includes("Nada por decidir"), p.text("live-rest"));
+  assert.ok(p.text("view-home").includes("Nada por decidir"), p.text("view-home"));
   p.byId.get("live-list").listeners.get("click")[0]();
   const list = p.text("hud-list");
   assert.ok(list.includes("Vencida"), list);
@@ -965,7 +1007,7 @@ test("dates the page formats with Intl never show escaped spaces", async () => {
     Date.prototype.toLocaleString = function (...a) { return real.apply(this, a).replace(/ /g, "\u202f").replace(",", ",\u00a0"); };
   }`);
   await p.start(fixture("pending"));
-  const card = p.text("live-rest");
+  const card = p.text("view-home");
   assert.ok(/\d\d:\d\d/.test(card), card);
   assert.ok(!card.includes("\\u{202f}") && !card.includes("\\u{a0}"), card);
 });
