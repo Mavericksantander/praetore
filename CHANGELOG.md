@@ -100,6 +100,72 @@
 
 ### Fixed
 
+- **claude-code-hook: no profile reads the hook state directory, and the
+  `Bash` scan no longer misses brace expansion, globs or git aliases set
+  through the environment.** A subagent with `fs:read` (or the main session)
+  could `Read` or `Grep` `<state>/attester.key` and `agents/*.key`, with
+  which anyone signs receipts that `verify` accepts; a main session with
+  `network:invoke` could then send them out. The default policy now denies
+  `claude:read` under the state directory to every subagent
+  (`deny-state-reads`), and the binary holds such a read for every profile,
+  the main session included, as the `state_read` guard (signed as
+  `unregistered` with the requested profile; `verify` and
+  `check-attribution.py` accept `main` as the requested profile only for the
+  read guards). A `Read` without a string `file_path`, a `Grep` or `Glob`
+  with a `path` of another type, and a `Bash` or `Monitor` without a string
+  `command` fail closed instead of reading the working directory or scanning
+  an empty command. In the `Bash` scan, an unquoted word the shell expands
+  (`{a,b}`, `{1..3}`, `*`, `?`, `[ab]`) has an unknown value like `$VAR`:
+  unanalyzable in command position or as a git subcommand, outside the root
+  elsewhere, so `rm -rf .cl{a,}ude` is held for approval like
+  `rm -rf .claude` and `{git,push,origin,main}` is denied. `xargs`, `env -S`,
+  an alias in any git global option or value (`--config-env=alias.p=VAR`),
+  and an assignment to `GIT_CONFIG*`, `GIT_DIR`, `GIT_COMMON_DIR`,
+  `GIT_EXEC_PATH`, `HOME`, `XDG_CONFIG_HOME` or `PATH` in a command that
+  runs git are unanalyzable; `git-push` run by name or by path is a push. A
+  new `init` is needed for the policy rule; the guard applies to existing
+  state. Writes to client configuration through MCP file tools are not
+  covered by this change.
+
+- **praetore: the key and token files of a demo directory are read from one
+  open descriptor.** `read_secret` (`issuer.key`, `evidence-attester.key`,
+  `execution-attester.key`, `approver.key` and the two API token files)
+  checked the path with `metadata`, which follows a symbolic link, did not
+  check the owner, and then read the file again by path. It now uses the
+  reader of the safety namespace key and of the gateway service: the file
+  is opened with `O_NOFOLLOW`, checked on that descriptor (a regular file
+  owned by the current user, mode `0600` or `0400`, at most 128 bytes) and
+  read through it. A symbolic link at a key's name is refused with a
+  message that names the file and the cause. `config.json`, `policy.json`,
+  `issuer-pin.json` and `approver-pin.json` are read through one
+  descriptor too, with their size limit enforced while reading.
+
+- **praetore-mcp: `verify` fails when `wrap` could not append the next
+  receipt.** A blank line at the end of the daily file, a whitespace-only
+  later `*.jsonl` file, or a symlink in place of `receipts/` or of the
+  daily file made `wrap` refuse to append, so every call is refused, in
+  both modes, until the journal is repaired (see Breaking), while `verify`,
+  with both heads, said OK, because the chain and its head were intact.
+  `verify` now finds the next position with the same function as `wrap`
+  (`journal::next_entry`) and reports
+  `FAIL journal: wrap cannot append the next receipt (...)`, exit 1, with
+  or without the heads. A daily file that exists but does not open for
+  append right now (read-only) is a `WARNING journal:` line after the
+  summary, not a failure, since permissions can change before the next
+  call. `verify` sees either state only while the journal stays in it:
+  once the journal is repaired, `verify` with the heads kept earlier says
+  OK again. This check alone does not stop calls from running without a
+  receipt; observe refusing them does. The dashboard shows the same
+  failure. Pinned by `crates/praetore-mcp/tests/journal_appendable.rs`.
+
+- **praetore-mcp: the `verify` summary counts failed receipts, not
+  failure messages.** `N receipts: V verified, F failed` now has
+  `F = N - V`. A failure of the journal as a whole (a head that does not
+  match, `wrap` unable to append, the approval journal) is still its own
+  `FAIL` line and still makes the result FAIL with exit 1, but it is no
+  longer counted as a failed receipt (a journal of two lines with one bad
+  line said `1 verified, 2 failed`; it now says `1 verified, 1 failed`).
+
 - **praetore-mcp: `policy deny|require-approval|allow --arg-path-prefix`
   writes the resolved path.** A prefix that exists and goes through a
   symlink (`/tmp/x` on macOS) was written as given, with a warning that
@@ -111,6 +177,46 @@
 - **praetore-mcp: `verify` on a home that does not exist says so.** It
   printed `cannot read .../attester-public-key.hex`; it now says the home is
   not initialized and prints the `init` command. Exit code 2, as before.
+
+- **Sandbox: every directory on the way to the target must satisfy the
+  root's rule, and an effect whose directory left the root is never
+  `confirmed` (T-013B).** The gateway checked owner, mode and (macOS) ACL
+  of the sandbox root only. A process with write access to a directory
+  inside the root could rename `a/b` out of the root after the gateway had
+  opened it and before its `renameat`/`unlinkat`; the temporary file of a
+  write is visible to `readdir` and gave the exact moment. The write or
+  delete then landed in the moved directory, outside the root, and the
+  signed receipt said `confirmed` (reproduced 200/200 writes, 143/200
+  deletes). Now `praetore-sandbox-fs` takes a directory check from its
+  caller (`Root::with_directory_check`) and applies it to every directory
+  between the root and the target's parent, both included: the portable
+  walk checks each component as it opens it; after `openat2` the parent is
+  walked back up with `openat(fd, "..")` exactly as many steps as the path
+  has directories, each checked, and must end at the root. The gateway
+  passes the rule of its root (owned by the gateway user, not group/other
+  writable, no extended ACL entries), so no other local user can rename a
+  directory on the way: refusal `insecure_directory_in_path`, or
+  `parent_directory_outside_root` when the walk does not end at the root,
+  both before any effect. After the effect, the path is resolved again
+  from the root and must reach the directory the effect used, holding the
+  expected entry; otherwise the report is `executed`, never `confirmed`,
+  and the output names why (`unconfirmed`: `parent_not_at_path`,
+  `entry_mismatch`, `directory_sync_failed`). `Written` and `Removed`
+  carry `unconfirmed: Option<Unconfirmed>` and `confirmed()` instead of a
+  `confirmed` field; `Root::unlink_in` is the delete step with that
+  confirmation. Not changed: a process the rule admits (the gateway user
+  itself, or root) can still move an opened directory out; the effect
+  then lands there and is reported `executed` with `unconfirmed`.
+
+- **Sandbox paths: one invisible-character rule.** The gateway's path
+  check refused a local list of format characters that lacked the tag
+  characters (U+E0000 to U+E007F, invisible in most renderers), the
+  Arabic and Kaithi number signs and others, so `report\u{E0041}.txt`
+  was accepted and shown to an approver as `report.txt`. The gateway and
+  the sandbox supervisor now refuse every character
+  `praetore_core::display::is_invisible` names (the workspace's one rule,
+  G7), which also covers every space other than U+0020. The supervisor's
+  ASCII allowlist already refused them; its own list is removed.
 
 - **praetore-mcp dashboard: a DENY that observe forwarded is no longer
   shown as blocked.** The home counted every DENY receipt under "Blocked"
@@ -142,6 +248,18 @@
   approval journal could therefore never be anchored in the dashboard.
   `dashboard` had its own copy of the check; it now runs the one `verify`
   and `report` run, and prints the same usage error.
+
+- **praetore-verify journal: a receipt line is accepted only in the byte
+  form the exporter writes**, `{"seq":N,"prev":"<hex>","evidence":<canonical
+  evidence>}`, also for a range's anchor. As in praetore-mcp since 0.3.7,
+  the same JSON in another byte form (spacing, key order, a JSON escape)
+  verified, also with `--expected-head`; it now fails with
+  `JOURNAL_CHAIN_FAIL`
+  (`not in canonical form`). Lines written by `praetore journal-export` and
+  by praetore-mcp 0.3.4 and later are already in that form; the repository's
+  journal fixtures verify unchanged. **Action:** a tool that writes its own
+  chain lines must write exactly those bytes (`Evidence::to_json` for the
+  evidence, no spaces, members in that order).
 
 ## 0.3.7 - 2026-11-26
 

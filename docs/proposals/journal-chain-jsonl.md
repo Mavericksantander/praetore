@@ -35,6 +35,14 @@ límites de "Qué NO prueba", que siguen vigentes.
   - `evidence`: un recibo `Evidence` completo, tal como lo emite
     `Evidence::to_json`. Se valida con `Evidence::from_json`, que rechaza
     claves duplicadas y campos desconocidos.
+- Una línea de recibo son exactamente los bytes
+  `{"seq":N,"prev":"<hex>","evidence":<Evidence::to_json>}`: sin espacios,
+  con los miembros en ese orden y la evidencia canónica. El mismo JSON
+  escrito de otra forma (espacios, otro orden, un escape JSON) falla con
+  `JOURNAL_CHAIN_FAIL` ("not in canonical form"), aunque la integridad, la
+  firma y el link no cambien, porque se calculan sobre la evidencia
+  canónica. Vale también para el ancla de un rango. El journal de recibos
+  de praetore-mcp exige la misma forma (`journal::parse_line`).
 - Cada `evidence_id` aparece una sola vez en el archivo.
 
 ## Storage records and the database chain (format v1, extension)
@@ -157,6 +165,14 @@ Cualquier fallo termina con exit distinto de 0, un código en stdout
 (`JOURNAL_CHAIN_FAIL`, `JOURNAL_HEAD_MISMATCH`, `EVIDENCE_FAIL`, `AUTH_FAIL`,
 `POLICY_MISMATCH`, `INVALID_REQUEST`, `INPUT_TOO_LARGE`) y un mensaje en
 stderr que indica la entrada. El comportamiento es fail-closed.
+
+Sin `--expected-head` la verificación termina con exit 0 aunque la cadena
+esté cortada al final o reenlazada: solo se imprime el aviso
+`head_not_anchored`. Con `--require-anchored` (opcional, no es el default) ese
+caso falla con `JOURNAL_NOT_ANCHORED` (exit 1). `praetore-mcp verify` informa
+el mismo estado como `UNANCHORED`, con exit 3, que no es un éxito. Un script
+que solo mira el exit code debe pasar `--expected-head` o
+`--require-anchored`.
 
 ## Límites
 

@@ -562,10 +562,38 @@ until the journal is checked. A call is forwarded only once its receipt
 is on disk, in observe as in enforce: a journal that cannot take the
 receipt (a blank or cut last line, a symlink, a read-only file, a held
 lock, a full disk) still reads back intact, so forwarding anyway would
-leave calls that ran with nothing for `verify` to see. A daily file that starts at
+leave calls that ran with nothing for `verify` to see. `verify` finds the
+next position with the same function as `wrap`: when `wrap` cannot append
+(a blank line at the end of the daily file, a whitespace-only later
+`*.jsonl` file, a symlink in place of `receipts/` or of the daily file,
+an unreadable last line), `verify` reports
+`FAIL journal: wrap cannot append the next receipt` and exits 1, with or
+without the heads: every call is refused, in both modes, until the journal
+is repaired, while the chain and its head stay intact. `verify` sees this
+only while the journal stays in that state: once it is repaired, `verify`
+with the heads kept earlier says OK again, so this check does not on its
+own show that calls were refused in between. A daily file that exists but
+does not open for append right now (for example read-only) is a
+`WARNING journal:` line, not a failure: permissions can change before the
+next call. A daily file that starts at
 `seq` 0 (and has at most 4096 entries) also verifies with `praetore-verify
 journal --journal FILE --attester-pin attester-public-key.hex`, with the same
-head. Each `evidence` is a complete
+head.
+
+The two verifiers report a missing head differently. `praetore-mcp verify`
+without `--expected-head` and `--expected-approval-head` exits 3
+(`UNANCHORED`): every check passed, but nothing shows that the journal was not
+cut at the end or rewritten with the home's keys, so it is not a pass.
+`praetore-verify journal` without `--expected-head` exits 0 and prints the
+`head_not_anchored` warning. It exits 1 when `--expected-head` is given and the
+head differs (`JOURNAL_HEAD_MISMATCH`), or when the opt-in `--require-anchored`
+is given and no head is (`JOURNAL_NOT_ANCHORED`). A script that checks only the
+exit code must therefore call `praetore-verify journal` with `--expected-head`
+or `--require-anchored`. `praetore-verify journal` reads one file that starts
+at `seq` 0 and does not read the approval journal; for a home, `praetore-mcp
+verify` with both saved heads is the complete check.
+
+Each `evidence` is a complete
 PRÆTORE HighAssurance (`v2`) `Evidence` document:
 
 * `action`: `action_type` `mcp.tools/call`, `target` = server name,
@@ -1218,7 +1246,10 @@ prints the same command with both heads at close, and `dashboard` takes
 the same flag.
 
 `praetore-verify` does not read this approval journal. It still verifies
-each evidence receipt on its own.
+each evidence receipt on its own. Its `journal` command exits 0 when no head
+is given (with a `head_not_anchored` warning), where `praetore-mcp verify`
+exits 3; the opt-in `--expected-head` or `--require-anchored` makes a wrong or
+missing head a failure (exit 1).
 
 ## Trust model
 
