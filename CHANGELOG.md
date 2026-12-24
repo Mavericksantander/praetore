@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.8 - 2026-12-24
+
 ### Added
 
 - **`install.sh`: install or update `praetore-mcp` from the latest release
@@ -19,10 +21,10 @@
   exit 1 and the file is not modified.
 
 - **praetore-mcp: a Claude Code quickstart that a test runs as written.**
-  The README of `praetore-mcp` has five commands from nothing to two
-  verified receipts (one ALLOW, one DENY in enforce). `tests/quickstart.rs`
+  The README of `praetore-mcp` has six commands, none of which needs Rust,
+  from nothing to two verified receipts (one ALLOW, one DENY in enforce). `tests/quickstart.rs`
   reads the commands from the README and runs them from an empty `HOME`; it
-  fails if the README needs more than five commands, if a receipt is
+  fails if the README needs more than six commands, if a receipt is
   missing, if the forbidden call reaches the server or if `verify` does not
   verify both receipts.
 
@@ -151,7 +153,7 @@
   receipt.** A blank line at the end of the daily file, a whitespace-only
   later `*.jsonl` file, or a symlink in place of `receipts/` or of the
   daily file made `wrap` refuse to append, so every call is refused, in
-  both modes, until the journal is repaired (see Breaking), while `verify`,
+  both modes, until the journal is repaired (see Breaking in 0.3.7), while `verify`,
   with both heads, said OK, because the chain and its head were intact.
   `verify` now finds the next position with the same function as `wrap`
   (`journal::next_entry`) and reports
@@ -188,6 +190,8 @@
   `--mode` it now accepts both modes and prints which one each server runs
   in, and a fix keeps the mode the entry has. Its last line says that Claude
   Code's own tools are not covered. The quickstart test runs `doctor`.
+  **Action:** a script that ran `doctor` without `--mode` to require observe
+  must now pass `--mode observe`.
 
 - **praetore-mcp: `verify` on a home that does not exist says so.** It
   printed `cannot read .../attester-public-key.hex`; it now says the home is
@@ -275,6 +279,21 @@
   journal fixtures verify unchanged. **Action:** a tool that writes its own
   chain lines must write exactly those bytes (`Evidence::to_json` for the
   evidence, no spaces, members in that order).
+
+### Security
+
+- Dependencies: `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620, #287) and
+  `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659, #295).
+
+### Internal
+
+- CI: #263 (a release placeholder in a tracked file fails), #295 and #296
+  (every `Cargo.lock` and `package-lock.json` is audited; `minimatch`
+  11.0.11 in the smoke test's lockfile, GHSA-3924-r96c-gp9w), #297 (one
+  macOS job).
+- Docs: #274 (exit codes of `praetore-verify journal` next to
+  `praetore-mcp verify`), #292 (README badge).
 
 ## 0.3.7 - 2026-11-26
 

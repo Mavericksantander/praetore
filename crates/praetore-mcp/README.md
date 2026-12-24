@@ -158,14 +158,14 @@ python3 -I scripts/mcp-smoke.py target/release/praetore-mcp
 
 ## Quickstart: Claude Code, from nothing to verified receipts
 
-Five commands. Run them in a project directory that has a `README.md` and a
-`.env`. The first one needs Rust (see Install); `install --add` is not in v0.3.7
-or earlier, so a binary from `install.sh` cannot run this quickstart until a
-later release is published.
+Six commands, no Rust. Run them in a project directory that has a `README.md`
+and a `.env`. They need release v0.3.8 or later, macOS or Linux x86_64, and
+Node (`npx`) for the filesystem server.
 
 <!-- quickstart:claude-code:begin -->
 ```sh
-cargo install --git https://github.com/Mavericksantander/praetore praetore-mcp --locked
+curl -fsSL https://raw.githubusercontent.com/Mavericksantander/praetore/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 praetore-mcp init
 praetore-mcp install --client claude-code --mode enforce --yes --add filesystem -- npx -y @modelcontextprotocol/server-filesystem@2.3.0 "$PWD"
 praetore-mcp policy allow --id allow-readme --server filesystem --tool read_text_file --arg-path-prefix "path=$PWD/README.md"
@@ -177,15 +177,17 @@ praetore-mcp verify
 
 What each command does:
 
-1. Builds and installs the binary.
-2. Creates the home (`~/.praetore/mcp`): LOCAL/DEV keys and a policy with no
+1. Installs the binary of the latest release (see [Install](#install)).
+2. Finds it in this shell. Add the same line to your shell startup file to
+   keep it.
+3. Creates the home (`~/.praetore/mcp`): LOCAL/DEV keys and a policy with no
    ALLOW rule, so in enforce every `tools/call` is denied until a rule
    allows it.
-3. Adds the filesystem server to Claude Code's user scope (`~/.claude.json`,
+4. Adds the filesystem server to Claude Code's user scope (`~/.claude.json`,
    created when missing), already behind `praetore-mcp wrap` in enforce
-   mode. The server needs Node (`npx`).
-4. Allows one thing: `read_text_file` on this directory's `README.md`.
-5. Checks both receipts: the read of `README.md` (ALLOW, forwarded) and the
+   mode.
+5. Allows one thing: `read_text_file` on this directory's `README.md`.
+6. Checks both receipts: the read of `README.md` (ALLOW, forwarded) and the
    read of `.env` (DENY by default, not forwarded; Claude Code gets
    `Denied by PRÆTORE`).
 
@@ -201,8 +203,9 @@ was not rewritten or cut. Keep the head it prints somewhere this machine
 cannot write and pass it the next time (see `praetore-mcp verify --help`).
 
 `crates/praetore-mcp/tests/quickstart.rs` reads the commands from the block
-above and runs them from an empty `HOME`. In the test, `cargo install`
-copies the binary built from this checkout, `npx` starts a test server, and
+above and runs them from an empty `HOME`. In the test, `curl`
+stands in for `install.sh` and puts the binary built from this checkout in
+`~/.local/bin`, `npx` starts a test server, and
 the test sends the two calls that Claude Code would send, through the
 command `install` wrote to `~/.claude.json`.
 
