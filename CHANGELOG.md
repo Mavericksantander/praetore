@@ -95,8 +95,9 @@
   has one light scheme: grey canvas, white cards, green for ALLOW, red for
   DENY, orange for what waits, blue for links and buttons. The
   accessibility test now holds the page to that scheme and checks the link
-  color too at 4.5:1. The dashboard is still read-only: no request other
-  than GET is answered.
+  color too at 4.5:1. On a phone the page is as wide as the screen; it was
+  as wide as the navigation row, which cut the call to approve. The
+  dashboard is still read-only: no request other than GET is answered.
 
 ### Fixed
 

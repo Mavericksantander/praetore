@@ -1566,6 +1566,35 @@ fn color_tokens(css: &str, marker: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// A plain `1fr` track is never narrower than its content. With one around
+/// the navigation row, the page was 554px wide on a 375px screen and the call
+/// to approve was cut off; the rules and the checks overflowed the same way.
+#[test]
+fn every_flexible_column_can_be_narrower_than_its_content() {
+    let css = include_str!("../src/dashboard/app.css");
+    let columns: Vec<&str> = css
+        .split("grid-template-columns:")
+        .skip(1)
+        .map(|rest| rest.split(';').next().unwrap())
+        .collect();
+    assert!(columns.len() > 10, "{columns:#?}");
+    // And a path or a rule id with no space in it breaks inside its column.
+    let main = css
+        .lines()
+        .find(|line| line.starts_with(".main {"))
+        .unwrap();
+    assert!(main.contains("overflow-wrap: break-word;"), "{main}");
+    for value in columns {
+        for (at, _) in value.match_indices("fr") {
+            let track = value[..at].trim_end_matches(|c: char| c.is_ascii_digit());
+            assert!(
+                track.ends_with("minmax(0, "),
+                "use minmax(0, Nfr), a plain Nfr overflows a phone: {value}"
+            );
+        }
+    }
+}
+
 #[test]
 fn page_meets_basic_accessibility() {
     let html = include_str!("../src/dashboard/index.html");
