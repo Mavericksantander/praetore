@@ -69,8 +69,16 @@ flowchart LR
 
 Requirements: Rust 1.88 or newer and Cargo.
 
-Readers who want a prebuilt `praetore-mcp` binary and no Rust can install
-from the published v0.3.6 release:
+To install the prebuilt `praetore-mcp` of the latest release, with no Rust
+(macOS, or Linux x86_64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Mavericksantander/praetore/main/install.sh | sh
+```
+
+It checks the archive against the release's `SHA256SUMS` and writes one file,
+`~/.local/bin/praetore-mcp`. To do each step by hand against digests written
+in this repository, see
 [Install from the v0.3.6 release](docs/install-prebuilt.md).
 The commands in this Quickstart stay a from-source path.
 For `praetore-mcp` in front of an MCP server in Claude Code, from nothing to
