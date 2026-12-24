@@ -192,10 +192,10 @@ What each command does:
    `Denied by PRÆTORE`).
 
 This governs the filesystem server, not Claude Code: its own `Read` and
-`Bash` can still open `.env`, with no receipt. `praetore-mcp doctor` says
-which servers are governed, in which mode, and what is not covered. For
-Claude Code's own tools see the example hook in
-[`examples/claude-code-hook`](../../examples/claude-code-hook/README.md).
+`Bash` can still open `.env`, with no receipt. `praetore-mcp hook install`
+governs those too ([Claude Code's own tools](#claude-codes-own-tools)).
+`praetore-mcp doctor` says which servers are governed, in which mode, and
+whether that hook is active.
 
 `verify` prints `UNANCHORED 2 receipts: 2 verified, 0 failed` and exits 3,
 not 0: every check passed, but nothing outside this machine says the journal
@@ -343,8 +343,9 @@ one the session reports name: `praetore-mcp 0.3.6` for a release build,
 | Exit code | Meaning |
 |---|---|
 | 0 | Success, including `--help` and `--version`. |
-| 1 | The command ran and found a problem: `verify` found a failed receipt, `policy check` found an invalid policy or engine, `doctor` found a governed server whose winning Claude Code definition is not a wrap for this home and mode (or has no definition), or `install`/`uninstall` could not read, parse or write a config, or the change was not confirmed (including when stdin is not a terminal and `--yes` was omitted). |
+| 1 | The command ran and found a problem: `verify` found a failed receipt, `policy check` found an invalid policy or engine, `doctor` found a governed server whose winning Claude Code definition is not a wrap for this home and mode (or has no definition) or a hook that does not govern, or `install`/`uninstall` could not read, parse or write a config, or the change was not confirmed (including when stdin is not a terminal and `--yes` was omitted). |
 | 2 | Usage error, or the command could not run (the reason is on stderr). |
+| `hook run` | 0 lets the tool call go on, 2 blocks it, whatever the reason. |
 | `wrap` | The MCP server's own exit code; 127 if the server cannot be started; 1 if it was killed by a signal. |
 
 These codes are checked by `crates/praetore-mcp/tests/cli.rs` and, for
@@ -426,6 +427,43 @@ entry byte for byte and left the rest of the file unchanged. Not checked:
 an interactive session, enforce mode, whether Claude Code asks again to
 approve a wrapped `.mcp.json` server, a Claude Code already running while
 `install` writes, local scope beyond the listing, Windows and Linux.
+
+### Claude Code's own tools
+
+```sh
+praetore-mcp hook install --mode enforce --dry-run   # in the project directory
+praetore-mcp hook install --mode enforce
+praetore-mcp policy allow --id read-src --server claude-code --tool Read --arg-path-prefix "file_path=$PWD/src"
+praetore-mcp policy deny --id keep-settings --server claude-code --tool Write --arg-path-prefix "file_path=$PWD/.claude"
+```
+
+In releases after 0.3.8. `hook install` adds a `PreToolUse` hook, so that Claude Code starts
+`praetore-mcp hook run` before each of its own tools (`Read`, `Write`,
+`Edit`, `Bash`, `Agent`, `WebFetch` and any other). The call is evaluated
+as that tool of the server `claude-code`, with the same policy, keys,
+journal, approvals and `verify` as an MCP `tools/call`. MCP tools are not
+sent to the hook: `wrap` governs those.
+
+* `observe` (default) records the decision and lets the tool run. `enforce`
+  blocks DENY, and with no ALLOW rule that is every own tool. A call that
+  gets no receipt is blocked in both modes.
+* A call the hook does not block still goes through Claude Code's own
+  permissions.
+* The hook goes to `.claude/settings.local.json` with an explicit
+  `disableAllHooks: false`, which has precedence over a repository's
+  `.claude/settings.json`. In a git repository (not on Windows) that is the
+  file at the root of the main checkout, which Claude Code 2.1.211 or later
+  also reads from subdirectories and linked worktrees. Keep the file and
+  its backups out of commits.
+* If the hook cannot start, is killed or times out, `onFailure: "block"`
+  closes the call. **Claude Code before 2.1.295 ignores that field and lets
+  the call run.**
+* `hook install` again without `--mode` keeps the installed mode.
+  `hook uninstall` removes what it added.
+
+The states of one call are in
+[`docs/formal/HookCall.tla`](../../docs/formal/HookCall.tla). What this does
+not cover is in [Limitations](#limitations).
 
 ### Known limits of `install`
 
@@ -534,8 +572,16 @@ WARN filesystem: project scope (/Users/me/repo/.mcp.json, not approved yet) runs
 FAIL git: local scope (/Users/me/.claude.json) runs uvx mcp-server-git: NOT governed (raw definition from local scope)
      fix: claude mcp remove git -s local
 summary: 2 server(s): 1 governed, 1 not governed, 0 not defined, 1 warning(s)
-not covered: Claude Code's own tools (Read, Write, Edit, Bash and the rest) never pass through praetore-mcp: no rule above applies to them and they leave no receipt
+OK   Claude Code's own tools: hook in /Users/me/repo/.claude/settings.local.json
+     mode enforce: DENY blocks the tool
+     not covered: files named with @ in a prompt, what an allowed Bash command does, and a session started with --settings that turns hooks off
 ```
+
+The last lines are about the [hook](#claude-codes-own-tools). Without one
+they start with `not covered` (exit 0), or with `FAIL` when the policy has
+rules for `claude-code`. A hook that a settings file turns off, that was
+edited, or that runs another binary, home or `--mode` is a `FAIL`. Of the
+managed settings only `managed-settings.json` is read.
 
 `FAIL` is a raw definition, a wrap for another home or name, one that is
 not in the `--mode` you ask for, or a policy target with no definition; each one ends with the command that
@@ -1326,6 +1372,21 @@ missing head a failure (exit 1).
   is not detected, nor is a filesystem mounted, or a policy prefix created,
   in between (filesystem sensitivity and identities are read at decision
   time too). Arguments no `PathPrefix` rule covers are never resolved.
+* The hook for Claude Code's own tools sees tool calls only:
+  * A file named with `@` in a prompt is read by Claude Code with no tool
+    call, so with no decision and no receipt.
+  * It sees the text of a `Bash` command, not what the command does. A rule
+    that allows `Bash` by a prefix of its command allows what follows it.
+  * It can be turned off by whoever starts Claude Code (`--settings`) or
+    edits `.claude/settings.local.json`, including an allowed `Write`,
+    `Edit` or `Bash`. A session moved to another project with `/cd` uses
+    that project's hooks.
+  * A `Read` allowed with no path condition can read the keys in `DIR`.
+  * `arguments` over 8 KiB are recorded as a digest, and no ALLOW rule with
+    an argument condition matches them: a large `Write` is denied in
+    enforce even under an allowed path.
+  * Subagents sign as the same agent, and an MCP server wrapped under the
+    name `claude-code` shares its rules.
 * Local approval is cooperative. `approve` refuses to run unless stdin and
   stderr are terminals, and it asks the person to type a short code.
   A process that can act as this user can open a terminal, read

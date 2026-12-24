@@ -27,6 +27,10 @@ Usage:
                          [--add NAME -- <command> [args...]]
   praetore-mcp uninstall [--client claude-desktop|cursor|vscode|claude-code] [--config FILE]
                          [--dry-run] [--yes]
+  praetore-mcp hook      install [--project PATH] [--dir DIR] [--mode observe|enforce]
+                         [--dry-run] [--yes]
+  praetore-mcp hook      uninstall [--project PATH] [--dry-run] [--yes]
+  praetore-mcp hook      run --dir DIR --mode observe|enforce
   praetore-mcp doctor    [--dir DIR] [--client claude-code] [--project PATH]
                          [--claude-config FILE] [--mode observe|enforce]
   praetore-mcp receipts  [--dir DIR] [--tail N]
@@ -75,11 +79,14 @@ Exit codes:
        found an invalid policy or engine, `policy coverage` found a tool
        allowed only by an allow-all rule, `doctor` found a governed server
        whose winning definition is not a wrap for this home and mode (or
-       has no definition), or `install` / `uninstall` could not read, parse
-       or write a config (or was not confirmed)
+       has no definition) or a hook that does not govern, or `install` /
+       `uninstall` could not read, parse or write a config (or was not
+       confirmed)
   2    usage error, or the command could not run (message on stderr)
   3    `verify` found nothing wrong but was not given both heads kept
        outside this machine (UNANCHORED): not a pass, see `verify --help`
+  hook run exits 0 to let the call go on and 2 to block it, whatever the
+       reason (Claude Code reads any other code as \"go on\")
   wrap exits with the MCP server's exit code; 127 if the server cannot be
        started, 1 if the server was killed by a signal. SIGINT or SIGTERM
        to wrap ends wrap by that signal";
@@ -204,6 +211,51 @@ mcpServers value is rewritten.
 Exit code: 0 on success or nothing to do, 1 if a config could not be read,
 parsed or written, or was not confirmed, 2 on a usage error.";
 
+const HOOK_HELP: &str =
+    "Usage: praetore-mcp hook install   [--project PATH] [--dir DIR] [--mode observe|enforce]
+                                   [--dry-run] [--yes]
+       praetore-mcp hook uninstall [--project PATH] [--dry-run] [--yes]
+       praetore-mcp hook run       --dir DIR --mode observe|enforce
+
+Governs Claude Code's own tools (Read, Write, Edit, Bash and the rest) with
+the policy, journal and approvals of DIR. Rules and receipts name them as
+the server claude-code, for example:
+  praetore-mcp policy allow --id read-src --server claude-code --tool Read \\
+      --arg-path-prefix file_path=/abs/project/src
+
+`install` adds a PreToolUse hook for this binary to the project's
+.claude/settings.local.json, with disableAllHooks set to false there so that
+the .claude/settings.json of a repository cannot turn it off. In a git
+repository that file is the one at the root of the main checkout, which
+Claude Code also reads from its subdirectories and worktrees (2.1.211 or
+later). Everything else in the file is kept. A backup is written next to it
+first. Needs Claude Code 2.1.295 or later: an older one lets a call run when
+the hook cannot start, is killed or times out.
+
+observe records the decision and lets the tool run. enforce blocks DENY:
+with no ALLOW rule every own tool is denied, Agent and WebFetch included. A
+REQUIRE_APPROVAL call is blocked until `approve` for that exact call. In
+both modes a call that gets no receipt is blocked. A call that is not
+blocked still goes through Claude Code's own permissions. MCP tools
+(mcp__*) are not sent to the hook: `wrap` governs those.
+
+Not covered: a file named with @ in a prompt (Claude Code reads it with no
+tool call), what an allowed Bash command does, and a session started with
+--settings that turns hooks off.
+
+`uninstall` removes the hook and the disableAllHooks that install added.
+`run` is what Claude Code starts: it reads one PreToolUse event on stdin.
+
+  --project PATH  the project directory (default: the current directory)
+  --dir DIR       home directory (default $PRAETORE_MCP_HOME, then ~/.praetore/mcp)
+  --mode MODE     default: the mode already installed, else observe
+  --dry-run       show the changes, write nothing
+  --yes           do not ask for confirmation
+
+Exit code: install and uninstall: 0 on success or nothing to do, 1 if the
+file could not be read, parsed or written, or was not confirmed, 2 on a
+usage error. run: 0 lets the call go on, 2 blocks it.";
+
 const DOCTOR_HELP: &str =
     "Usage: praetore-mcp doctor [--dir DIR] [--client claude-code] [--project PATH]
                            [--claude-config FILE] [--mode observe|enforce]
@@ -231,7 +283,13 @@ next line says its mode), FAIL (a raw definition, a wrap for another home
 or name, one not in the --mode asked for, or no definition) or WARN (a raw definition below the winner, a project
 entry not approved yet, enableAllProjectMcpServers). Every FAIL ends with
 the command that fixes it (`claude mcp remove NAME -s SCOPE`, or install).
-doctor reads files and writes nothing.
+
+The last lines say whether Claude Code's own tools are governed (see `hook
+--help`): OK with the mode, FAIL (the hook is turned off by disableAllHooks
+or managed-settings.json, was edited, runs another binary, home or mode, or
+is missing while the policy has rules for claude-code) or \"not covered\" (no
+hook). doctor reads files and writes nothing. It does not see managed
+settings delivered in other ways, nor --settings.
 
   --dir DIR            home whose policy is checked (default $PRAETORE_MCP_HOME,
                        then ~/.praetore/mcp)
@@ -244,7 +302,7 @@ doctor reads files and writes nothing.
 
 Exit code: 0 when every server's winning definition is a wrap for DIR (and
 in MODE, if given), 1 when one is raw, wrapped for another home, mode or
-name, or not defined, 2 on a usage error or a file that is not strict JSON.";
+name, or not defined, or the hook line is FAIL, 2 on a usage error or a file that is not strict JSON.";
 
 const RECEIPTS_HELP: &str = "Usage: praetore-mcp receipts [--dir DIR] [--tail N]
 
@@ -501,6 +559,7 @@ fn help_for(command: &str) -> Option<&'static str> {
         "wrap" => WRAP_HELP,
         "install" => INSTALL_HELP,
         "uninstall" => UNINSTALL_HELP,
+        "hook" => HOOK_HELP,
         "doctor" => DOCTOR_HELP,
         "receipts" => RECEIPTS_HELP,
         "verify" => VERIFY_HELP,
@@ -615,6 +674,7 @@ pub fn run(args: &[String]) -> i32 {
         "wrap" => cmd_wrap(rest),
         "install" => cmd_install(rest, false),
         "uninstall" => cmd_install(rest, true),
+        "hook" => cmd_hook(rest),
         "doctor" => cmd_doctor(rest),
         "receipts" => cmd_receipts(rest),
         "verify" => cmd_verify(rest),
@@ -909,11 +969,7 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
         }
         Some(WrapTarget {
             exe: install::running_exe()?,
-            dir: install::strip_verbatim_prefix(
-                home.root
-                    .to_str()
-                    .ok_or("home directory path is not UTF-8")?,
-            ),
+            dir: home_str(&home)?,
             mode: parsed.mode()?,
         })
     };
@@ -1058,6 +1114,144 @@ fn cmd_install(args: &[String], uninstall: bool) -> Result<i32, String> {
     Ok(code)
 }
 
+fn home_str(home: &Home) -> Result<String, String> {
+    home.root
+        .to_str()
+        .map(install::strip_verbatim_prefix)
+        .ok_or_else(|| "home directory path is not UTF-8".to_owned())
+}
+
+/// `--project`, or the current directory, resolved.
+fn project_dir(parsed: &Parsed) -> Result<PathBuf, String> {
+    let project = match parsed.value("--project") {
+        Some(path) => store::resolve_home(Some(Path::new(path)))?,
+        None => {
+            std::env::current_dir().map_err(|e| format!("cannot resolve current directory: {e}"))?
+        }
+    };
+    Ok(project.canonicalize().unwrap_or(project))
+}
+
+fn cmd_hook(args: &[String]) -> Result<i32, String> {
+    match args.split_first().map(|(sub, rest)| (sub.as_str(), rest)) {
+        Some(("run", rest)) => {
+            let parsed = parse(
+                rest,
+                &["--dir", "--mode"],
+                &[crate::hook::ORIGINAL_DISABLE_ABSENT],
+                false,
+            )?;
+            // Nothing is taken from the environment, which a project's
+            // settings can set.
+            if parsed.value("--dir").is_none() || parsed.value("--mode").is_none() {
+                return Err("hook run needs --dir and --mode".into());
+            }
+            Ok(crate::hook::run(&parsed.home()?, parsed.mode()?))
+        }
+        Some(("install", rest)) => {
+            let parsed = parse(
+                rest,
+                &["--project", "--dir", "--mode"],
+                &["--dry-run", "--yes"],
+                false,
+            )?;
+            let home = parsed.home()?;
+            if !home.is_initialized() {
+                return Err(format!(
+                    "{} is not initialized; run `{}` first",
+                    home.root.shown(),
+                    crate::commands::command("init", &home.root)
+                ));
+            }
+            let mode = parsed.value("--mode").map(|_| parsed.mode()).transpose()?;
+            let (exe, dir) = (install::running_exe()?, home_str(&home)?);
+            edit_hook_settings(&parsed, |doc| {
+                crate::hook::install_into(doc, exe, dir, mode).map(|_| ())
+            })
+        }
+        Some(("uninstall", rest)) => {
+            let parsed = parse(rest, &["--project"], &["--dry-run", "--yes"], false)?;
+            edit_hook_settings(&parsed, |doc| {
+                crate::hook::uninstall_from(doc);
+                Ok(())
+            })
+        }
+        _ => Err("hook needs install, uninstall or run (see hook --help)".into()),
+    }
+}
+
+/// Shows and applies `edit` to the project's local settings file.
+fn edit_hook_settings(
+    parsed: &Parsed,
+    edit: impl FnOnce(&mut JsonValue) -> Result<(), String>,
+) -> Result<i32, String> {
+    use crate::hook;
+    let project = project_dir(parsed)?;
+    if !project.is_dir() {
+        return Err(format!("{} is not a directory", project.shown()));
+    }
+    let path = hook::local_settings_path(&project, store::user_home().as_deref());
+    let refuse = |error: String| {
+        eprintln!("praetore-mcp: {}: {error}; file NOT modified", path.shown());
+        Ok(1)
+    };
+    let original = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return refuse(format!("cannot read it: {error}")),
+    };
+    let before = match original.as_deref().map(JsonValue::parse) {
+        None => JsonValue::Object(Vec::new()),
+        Some(Ok(doc)) => doc,
+        Some(Err(error)) => return refuse(format!("not strict JSON ({error})")),
+    };
+    let mut doc = before.clone();
+    if let Err(error) = edit(&mut doc) {
+        return refuse(error);
+    }
+    println!("[claude-code hook] {}", path.shown());
+    if doc == before {
+        println!("  nothing to change");
+        return Ok(0);
+    }
+    for (sign, side) in [('-', &before), ('+', &doc)] {
+        for line in hook::describe(side) {
+            println!("  {sign} {line}");
+        }
+    }
+    let text = original.as_deref().unwrap_or_default();
+    let updated = match install::render_members(text, &doc, &hook::SETTINGS_KEYS) {
+        Ok(updated) => updated,
+        Err(error) => return refuse(error),
+    };
+    if parsed.flag("--dry-run") {
+        println!("  dry run: file not modified");
+        return Ok(0);
+    }
+    if !confirm(&path, parsed.flag("--yes")) {
+        return Ok(1);
+    }
+    let written = match &original {
+        Some(original) => crate::fsutil::write_with_backup(&path, original, &updated)
+            .map(|(_, backup)| format!("updated; backup at {}", backup.shown())),
+        None => path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .map_err(|e| format!("cannot create its directory: {e}"))
+            .and_then(|()| crate::fsutil::create_private(&path, &updated))
+            .map(|()| "created (0600)".to_owned()),
+    };
+    match written {
+        Ok(done) => {
+            println!(
+                "  {done}\n  keep settings.local.json and its backups out of commits\n  restart Claude Code to apply"
+            );
+            Ok(0)
+        }
+        Err(error) => refuse(error),
+    }
+}
+
 /// A strict JSON document, or `None` for a file that does not exist. An
 /// unreadable or malformed file is a usage-level error (exit 2): doctor
 /// cannot say what Claude Code runs without it.
@@ -1104,13 +1298,7 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
         Some(_) => Some(parsed.mode()?),
     };
     let policy = store::load_policy(&home)?;
-    let project = match parsed.value("--project") {
-        Some(path) => store::resolve_home(Some(Path::new(path)))?,
-        None => {
-            std::env::current_dir().map_err(|e| format!("cannot resolve current directory: {e}"))?
-        }
-    };
-    let project = project.canonicalize().unwrap_or(project);
+    let project = project_dir(&parsed)?;
     let user_home = store::user_home();
     let claude_config = match parsed.value("--claude-config") {
         Some(path) => PathBuf::from(path),
@@ -1133,7 +1321,9 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
         project: project.clone(),
         settings: Vec::new(),
     };
+    let mut managed_settings = None;
     for path in doctor::managed_mcp_paths() {
+        managed_settings = read_json_at(doctor::managed_settings_path(&path))?;
         if let Some(found) = read_json_at(path)? {
             config.managed = Some(found);
             break;
@@ -1143,11 +1333,7 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
         config.settings.extend(read_json_at(path)?);
     }
 
-    let dir = install::strip_verbatim_prefix(
-        home.root
-            .to_str()
-            .ok_or("home directory path is not UTF-8")?,
-    );
+    let dir = home_str(&home)?;
     let mut targets: BTreeMap<String, ()> = policy
         .rules
         .iter()
@@ -1155,6 +1341,11 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
         .map(|target| (target, ()))
         .collect();
     targets.extend(config.wrapped_for(&dir).into_iter().map(|name| (name, ())));
+    // The hook's rules, unless an MCP server has that name too.
+    let hook_rules = targets.contains_key(crate::hook::SERVER);
+    if config.definitions(crate::hook::SERVER).is_empty() {
+        targets.remove(crate::hook::SERVER);
+    }
     let targets: std::collections::BTreeSet<String> = targets.into_keys().collect();
 
     println!(
@@ -1183,12 +1374,6 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
                 .join(", ")
         }
     );
-    if targets.is_empty() {
-        println!(
-            "summary: 0 server(s): the policy has no rule with a target and no entry is wrapped for this home"
-        );
-        return Ok(0);
-    }
     let expected = doctor::Expected {
         exe: install::running_exe()?,
         dir,
@@ -1200,12 +1385,29 @@ fn cmd_doctor(args: &[String]) -> Result<i32, String> {
         mode,
     };
     let reports = doctor::diagnose(&config, &targets, &expected, &commands);
-    print!("{}", doctor::render(&reports, &config.enable_all_sources()));
-    Ok(if reports.iter().any(doctor::ServerReport::is_failure) {
-        1
+    if reports.is_empty() {
+        println!(
+            "summary: 0 server(s): the policy has no rule with an MCP server as target and no entry is wrapped for this home"
+        );
     } else {
-        0
-    })
+        print!("{}", doctor::render(&reports, &config.enable_all_sources()));
+    }
+    let hook = doctor::diagnose_hook(
+        &config.settings,
+        managed_settings.as_ref(),
+        &expected,
+        hook_rules,
+    );
+    let install_hook = format!(
+        "{} hook install --project {}{}{}",
+        commands.program,
+        crate::commands::dir(&project),
+        commands.dir_suffix,
+        mode.map_or(String::new(), |mode| format!(" --mode {}", mode.as_str()))
+    );
+    print!("{}", hook.render(&install_hook));
+    let failed = hook.is_failure() || reports.iter().any(doctor::ServerReport::is_failure);
+    Ok(i32::from(failed))
 }
 
 fn cmd_receipts(args: &[String]) -> Result<i32, String> {

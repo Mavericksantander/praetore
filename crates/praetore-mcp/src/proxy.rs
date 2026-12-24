@@ -348,7 +348,7 @@ pub struct Outcome {
     pub forwarded: Vec<ForwardedCall>,
 }
 
-enum CallDecision {
+pub(crate) enum CallDecision {
     /// Forward the call. Carries its receipt; `None` for a declared Safety
     /// action, which has none.
     Forward(Option<uuid::Uuid>),
@@ -359,7 +359,9 @@ enum CallDecision {
     Unrecorded(String),
 }
 
-fn decide(
+/// Evaluates one call and applies `mode`: what `wrap` does with a
+/// `tools/call` and `hook run` with a tool of Claude Code.
+pub(crate) fn decide(
     mode: Mode,
     server: &str,
     call: &ToolCall,

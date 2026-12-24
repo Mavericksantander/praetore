@@ -1,0 +1,583 @@
+//! `praetore-mcp hook` through the real binary: the command `hook install`
+//! wrote to `settings.local.json` is started as Claude Code would, with a
+//! `PreToolUse` event on stdin. HOME points into a temp dir.
+#![cfg(unix)]
+
+use praetore_core::{DecisionOutcome, Evidence};
+use praetore_mcp::{receipts, store::Home};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_praetore-mcp");
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    home: PathBuf,
+    dir: PathBuf,
+    project: PathBuf,
+}
+
+impl Fixture {
+    /// An initialized home and an empty project outside any git repository.
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let fx = Fixture {
+            home: root.join("home"),
+            dir: root.join("praetore"),
+            project: root.join("project"),
+            _temp: temp,
+        };
+        fs::create_dir(&fx.home).unwrap();
+        fs::create_dir(&fx.project).unwrap();
+        fx.ok(&["init", "--dir", fx.dir()]);
+        fx
+    }
+
+    fn dir(&self) -> &str {
+        self.dir.to_str().unwrap()
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.project.join(".claude/settings.local.json")
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.project.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn command(&self, program: &str, args: &[&str], cwd: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .env("HOME", &self.home)
+            .env_remove("PRAETORE_MCP_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("GIT_DIR")
+            .current_dir(cwd);
+        command
+    }
+
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.command(BIN, args, cwd)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.run_in(&self.project, args)
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn install(&self, mode: &str) {
+        let args = [
+            "hook",
+            "install",
+            "--yes",
+            "--dir",
+            self.dir(),
+            "--mode",
+            mode,
+        ];
+        self.ok(&args);
+    }
+
+    fn doctor(&self) -> (i32, String) {
+        let out = self.run(&["doctor", "--dir", self.dir()]);
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    }
+
+    /// Starts the one hook in `settings.local.json` with `stdin`.
+    fn claude_code(&self, stdin: &[u8]) -> Output {
+        let settings: Value =
+            serde_json::from_str(&fs::read_to_string(self.settings()).unwrap()).unwrap();
+        let handler = &settings["hooks"]["PreToolUse"][0]["hooks"][0];
+        let args: Vec<&str> = handler["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        self.pipe(handler["command"].as_str().unwrap(), &args, stdin)
+    }
+
+    fn pipe(&self, program: &str, args: &[&str], stdin: &[u8]) -> Output {
+        let mut child = self
+            .command(program, args, &self.project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A process that refuses before it reads closes the pipe.
+        let _ = child.stdin.take().unwrap().write_all(stdin);
+        child.wait_with_output().unwrap()
+    }
+
+    fn read(&self, file: &str) -> Output {
+        self.claude_code(&self.read_event(file))
+    }
+
+    fn read_event(&self, file: &str) -> Vec<u8> {
+        json!({
+            "session_id": "s", "cwd": self.project, "hook_event_name": "PreToolUse",
+            "tool_name": "Read", "tool_use_id": "t",
+            "tool_input": {"file_path": self.project.join(file)},
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn receipts(&self) -> Vec<Evidence> {
+        receipts::read_journal(&Home::new(self.dir.clone()))
+            .unwrap()
+            .iter()
+            .map(|line| {
+                praetore_mcp::journal::parse_line(&line.text)
+                    .unwrap()
+                    .evidence
+            })
+            .collect()
+    }
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_read_of_env_is_denied_with_a_signed_receipt() {
+    let fx = Fixture::new();
+    fx.write(".env", "API_TOKEN=not-a-real-token\n");
+    fx.install("enforce");
+
+    let out = fx.read(".env");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+
+    let receipts = fx.receipts();
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(
+        stderr(&out),
+        format!("Denied by PRÆTORE. Evidence id: {}\n", receipt.evidence_id)
+    );
+    assert_eq!(receipt.decision.outcome, DecisionOutcome::Deny);
+    let parameters = serde_json::to_value(&receipt.action.parameters).unwrap();
+    assert_eq!(parameters["server"], "claude-code");
+    assert_eq!(parameters["tool"], "Read");
+    assert_eq!(
+        parameters["arguments"]["file_path"],
+        fx.project.join(".env").to_str().unwrap()
+    );
+    // Signatures, authority and chain. Exit 3: no head kept elsewhere.
+    let verify = fx.run(&["verify", "--dir", fx.dir()]);
+    assert_eq!(verify.status.code(), Some(3), "{verify:?}");
+    assert!(
+        String::from_utf8_lossy(&verify.stdout).starts_with(
+            "UNANCHORED 1 receipts: 1 verified, 0 failed | mode: enforce=1 | decision: DENY=1\n"
+        ),
+        "{verify:?}"
+    );
+}
+
+#[test]
+fn an_allow_rule_lets_one_file_through_without_a_word() {
+    let fx = Fixture::new();
+    fx.write(".env", "x");
+    fx.write("README.md", "x");
+    fx.install("enforce");
+    let prefix = format!("file_path={}", fx.project.join("README.md").display());
+    fx.ok(&[
+        "policy",
+        "allow",
+        "--id",
+        "readme",
+        "--server",
+        "claude-code",
+        "--tool",
+        "Read",
+        "--arg-path-prefix",
+        &prefix,
+        "--dir",
+        fx.dir(),
+    ]);
+    let allowed = fx.read("README.md");
+    // Any output could be read as a decision and skip Claude Code's own
+    // permissions.
+    assert_eq!(allowed.status.code(), Some(0), "{allowed:?}");
+    assert!(
+        allowed.stdout.is_empty() && allowed.stderr.is_empty(),
+        "{allowed:?}"
+    );
+    assert_eq!(fx.read(".env").status.code(), Some(2));
+    let outcomes: Vec<_> = fx.receipts().iter().map(|r| r.decision.outcome).collect();
+    assert_eq!(outcomes, [DecisionOutcome::Allow, DecisionOutcome::Deny]);
+}
+
+#[test]
+fn observe_records_the_deny_and_lets_the_tool_run() {
+    let fx = Fixture::new();
+    fx.install("observe");
+    let out = fx.read(".env");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let receipts = fx.receipts();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].decision.outcome, DecisionOutcome::Deny);
+}
+
+#[test]
+fn require_approval_holds_the_call_and_names_the_command() {
+    let fx = Fixture::new();
+    fx.install("enforce");
+    fx.ok(&[
+        "policy",
+        "require-approval",
+        "--id",
+        "ask",
+        "--server",
+        "claude-code",
+        "--tool",
+        "Read",
+        "--dir",
+        fx.dir(),
+    ]);
+    let out = fx.read("README.md");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(stderr(&out).contains(" approve "), "{out:?}");
+    assert_eq!(
+        fx.receipts()[0].decision.outcome,
+        DecisionOutcome::RequireApproval
+    );
+}
+
+#[test]
+fn every_failure_blocks_in_both_modes() {
+    for mode in ["observe", "enforce"] {
+        let fx = Fixture::new();
+        fx.install(mode);
+        let event = String::from_utf8(fx.read_event("README.md")).unwrap();
+        let bad: [(&str, Vec<u8>); 8] = [
+            ("empty", Vec::new()),
+            ("not JSON", b"{".to_vec()),
+            ("not UTF-8", b"\xff".to_vec()),
+            ("not an object", b"[]".to_vec()),
+            (
+                "other event",
+                event.replace("PreToolUse", "PostToolUse").into(),
+            ),
+            ("no tool name", event.replace("tool_name", "x").into()),
+            ("no tool input", event.replace("tool_input", "x").into()),
+            (
+                "duplicate key",
+                event.replacen('{', r#"{"tool_name":"Glob","#, 1).into(),
+            ),
+        ];
+        for (label, input) in bad {
+            let out = fx.claude_code(&input);
+            assert_eq!(out.status.code(), Some(2), "{mode} {label}: {out:?}");
+            assert!(!out.stderr.is_empty(), "{mode} {label}");
+        }
+        assert!(fx.receipts().is_empty());
+
+        // A journal that takes no receipt.
+        let journal = fx.dir.join("receipts");
+        fs::remove_dir_all(&journal).unwrap();
+        fs::write(&journal, "").unwrap();
+        let out = fx.read("README.md");
+        assert_eq!(out.status.code(), Some(2), "{mode} journal: {out:?}");
+        assert!(stderr(&out).contains("could not"), "{out:?}");
+
+        // A home that is gone.
+        fs::remove_dir_all(&fx.dir).unwrap();
+        let out = fx.read("README.md");
+        assert_eq!(out.status.code(), Some(2), "{mode} home: {out:?}");
+    }
+}
+
+/// The event is valid JSON, so only the size refuses it.
+#[test]
+fn an_event_over_the_limit_is_blocked() {
+    let fx = Fixture::new();
+    fx.install("observe");
+    let mut event = fx.read_event("README.md");
+    event.resize(praetore_mcp::relay::MAX_CLIENT_LINE_BYTES + 1, b' ');
+    let out = fx.claude_code(&event);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(stderr(&out).contains("it is over"), "{out:?}");
+    assert!(fx.receipts().is_empty());
+}
+
+/// A project's settings can set environment variables, so `run` takes the
+/// home and the mode from its arguments only.
+#[test]
+fn run_needs_its_home_and_mode_as_arguments() {
+    let fx = Fixture::new();
+    let event = fx.read_event("README.md");
+    let cases: [&[&str]; 3] = [
+        &["hook", "run"],
+        &["hook", "run", "--dir", fx.dir()],
+        &["hook", "run", "--mode", "observe"],
+    ];
+    for args in cases {
+        let out = fx.pipe(BIN, args, &event);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(stderr(&out).contains("needs --dir and --mode"), "{out:?}");
+    }
+}
+
+#[test]
+fn install_asks_first_and_uninstall_gives_the_file_back() {
+    let fx = Fixture::new();
+    let original =
+        "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"note\": \"caf\\u00e9\"\n}\n";
+    fx.write(".claude/settings.local.json", original);
+    let args = ["hook", "install", "--dir", fx.dir(), "--mode", "enforce"];
+
+    let dry = fx.ok(&[&args[..], &["--dry-run"]].concat());
+    assert!(
+        dry.contains("  + disableAllHooks: false\n  + PreToolUse: ")
+            && dry.contains("hook run --dir ")
+            && dry.contains("dry run: file not modified"),
+        "{dry}"
+    );
+    let unconfirmed = fx.run(&args);
+    assert_eq!(unconfirmed.status.code(), Some(1), "{unconfirmed:?}");
+    assert_eq!(fs::read_to_string(fx.settings()).unwrap(), original);
+
+    fx.ok(&[&args[..], &["--yes"]].concat());
+    let installed = fs::read_to_string(fx.settings()).unwrap();
+    // Every byte that was there is still there, up to the last value.
+    assert!(
+        installed.starts_with(original.trim_end_matches("\n}\n")),
+        "{installed}"
+    );
+    let value: Value = serde_json::from_str(&installed).unwrap();
+    assert_eq!(value["disableAllHooks"], false);
+    let group = &value["hooks"]["PreToolUse"][0];
+    assert_eq!(group["matcher"], "^(?!mcp__)");
+    assert_eq!(group["hooks"][0]["onFailure"], "block");
+
+    // Again, without --mode: nothing changes, and enforce stays enforce.
+    let again = fx.ok(&["hook", "install", "--yes", "--dir", fx.dir()]);
+    assert!(again.contains("nothing to change"), "{again}");
+    // Another mode replaces the hook instead of adding a second one.
+    fx.install("observe");
+    let value: Value = serde_json::from_str(&fs::read_to_string(fx.settings()).unwrap()).unwrap();
+    assert_eq!(value["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+
+    fx.ok(&["hook", "uninstall", "--yes"]);
+    assert_eq!(fs::read_to_string(fx.settings()).unwrap(), original);
+    assert!(
+        fx.ok(&["hook", "uninstall", "--yes"])
+            .contains("nothing to change")
+    );
+}
+
+#[test]
+fn install_creates_a_private_file_and_keeps_other_hooks() {
+    let fx = Fixture::new();
+    fx.install("observe");
+    let mode = fs::metadata(fx.settings()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let other = r#"{"disableAllHooks":false,"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"other.sh"}]}],"Stop":[]}}"#;
+    fs::write(fx.settings(), other).unwrap();
+    fx.install("observe");
+    let installed: Value =
+        serde_json::from_str(&fs::read_to_string(fx.settings()).unwrap()).unwrap();
+    assert_eq!(
+        installed["hooks"]["PreToolUse"].as_array().unwrap().len(),
+        2
+    );
+    fx.ok(&["hook", "uninstall", "--yes"]);
+    // The disableAllHooks that was there before stays.
+    assert_eq!(fs::read_to_string(fx.settings()).unwrap(), other);
+}
+
+#[test]
+fn install_refuses_a_file_it_would_have_to_reinterpret() {
+    let fx = Fixture::new();
+    for text in [
+        "{ // comment\n}",
+        "[]",
+        r#"{"hooks":[]}"#,
+        r#"{"hooks":{"PreToolUse":{}}}"#,
+        r#"{"disableAllHooks":true}"#,
+        r#"{"disableAllHooks":"no"}"#,
+    ] {
+        fx.write(".claude/settings.local.json", text);
+        let out = fx.run(&["hook", "install", "--yes", "--dir", fx.dir()]);
+        assert_eq!(out.status.code(), Some(1), "{text}: {out:?}");
+        assert!(
+            stderr(&out).contains("file NOT modified"),
+            "{text}: {out:?}"
+        );
+        assert_eq!(fs::read_to_string(fx.settings()).unwrap(), text);
+    }
+}
+
+fn git(fx: &Fixture, cwd: &Path, args: &[&str]) {
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let out = fx
+        .command("git", &[&identity[..], args].concat(), cwd)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// Claude Code reads the local settings of a repository at the root of its
+/// main checkout, from a subdirectory and from a linked worktree too.
+#[test]
+fn one_install_covers_the_subdirectories_and_worktrees_of_a_repository() {
+    let fx = Fixture::new();
+    let sub = fx.project.join("a/b");
+    fs::create_dir_all(&sub).unwrap();
+    git(&fx, &fx.project, &["init", "-q"]);
+    git(
+        &fx,
+        &fx.project,
+        &["commit", "-q", "--allow-empty", "-m", "x"],
+    );
+    let worktree = fx.project.parent().unwrap().join("worktree");
+    git(
+        &fx,
+        &fx.project,
+        &["worktree", "add", "-q", worktree.to_str().unwrap()],
+    );
+
+    for from in [&sub, &worktree] {
+        let args = ["hook", "install", "--yes", "--dir", fx.dir()];
+        assert_eq!(fx.run_in(from, &args).status.code(), Some(0));
+        assert!(fx.settings().is_file(), "{}", from.display());
+        assert!(!from.join(".claude").exists(), "{}", from.display());
+        let doctor = fx.run_in(from, &["doctor", "--dir", fx.dir()]);
+        assert!(
+            String::from_utf8_lossy(&doctor.stdout).contains("OK   Claude Code's own tools: "),
+            "{doctor:?}"
+        );
+        // A file that a Claude Code before 2.1.211 left in the starting
+        // directory is still read.
+        fs::create_dir(from.join(".claude")).unwrap();
+        fs::rename(fx.settings(), from.join(".claude/settings.local.json")).unwrap();
+        let doctor = fx.run_in(from, &["doctor", "--dir", fx.dir()]);
+        assert!(
+            String::from_utf8_lossy(&doctor.stdout).contains("OK   Claude Code's own tools: "),
+            "{doctor:?}"
+        );
+    }
+}
+
+/// A home directory under git is not a project.
+#[test]
+fn a_repository_at_the_home_directory_does_not_move_the_file() {
+    let fx = Fixture::new();
+    git(&fx, &fx.home, &["init", "-q"]);
+    let project = fx.home.join("project");
+    fs::create_dir(&project).unwrap();
+    let out = fx.run_in(&project, &["hook", "install", "--yes", "--dir", fx.dir()]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(project.join(".claude/settings.local.json").is_file());
+    assert!(!fx.home.join(".claude").exists());
+}
+
+#[test]
+fn doctor_says_whether_the_hook_is_active() {
+    let fx = Fixture::new();
+    let (code, text) = fx.doctor();
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("not covered: Claude Code's own tools"),
+        "{text}"
+    );
+    assert!(text.contains(" hook install --project "), "{text}");
+
+    // Rules for a hook that is not there.
+    fx.ok(&[
+        "policy",
+        "allow",
+        "--id",
+        "glob",
+        "--server",
+        "claude-code",
+        "--tool",
+        "Glob",
+        "--dir",
+        fx.dir(),
+    ]);
+    let (code, text) = fx.doctor();
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("FAIL Claude Code's own tools: the policy has rules"),
+        "{text}"
+    );
+    assert!(!text.contains("FAIL claude-code"), "{text}");
+
+    fx.install("enforce");
+    let (code, text) = fx.doctor();
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("OK   Claude Code's own tools: ") && text.contains("mode enforce"),
+        "{text}"
+    );
+
+    // The repository's settings cannot turn it off.
+    fx.write(".claude/settings.json", r#"{"disableAllHooks":true}"#);
+    assert_eq!(fx.doctor().0, 0);
+
+    let installed = fs::read_to_string(fx.settings()).unwrap();
+    let other_home = fx.dir.with_file_name("other");
+    for (label, from, to) in [
+        (
+            "disableAllHooks is true in ",
+            "\"disableAllHooks\": false,",
+            "",
+        ),
+        (
+            "disableAllHooks is true in ",
+            "\"disableAllHooks\": false",
+            "\"disableAllHooks\": true",
+        ),
+        ("edited", "\"block\"", "\"continue\""),
+        ("edited", "^(?!mcp__)", "Bash"),
+        ("edited", "\"type\"", "\"async\": true, \"type\""),
+        ("edited", "\"enforce\"", "\"off\""),
+        (
+            "not the running praetore-mcp",
+            "/praetore-mcp\"",
+            "/x/praetore-mcp\"",
+        ),
+        ("for home ", fx.dir(), other_home.to_str().unwrap()),
+    ] {
+        assert!(installed.contains(from), "{from}: {installed}");
+        fs::write(fx.settings(), installed.replace(from, to)).unwrap();
+        let (code, text) = fx.doctor();
+        assert_eq!(code, 1, "{label} {to}: {text}");
+        assert!(
+            text.contains("FAIL Claude Code's own tools: hook in ") && text.contains(label),
+            "{label}: {text}"
+        );
+        assert!(text.contains("     fix: "), "{label}: {text}");
+    }
+    fs::write(fx.settings(), &installed).unwrap();
+    let asked = fx.run(&["doctor", "--dir", fx.dir(), "--mode", "observe"]);
+    assert_eq!(asked.status.code(), Some(1), "{asked:?}");
+}

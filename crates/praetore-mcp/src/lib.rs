@@ -12,6 +12,7 @@ pub mod detect;
 pub mod doctor;
 pub mod fsutil;
 pub mod gate;
+pub mod hook;
 pub mod install;
 pub mod journal;
 pub(crate) mod journal_io;

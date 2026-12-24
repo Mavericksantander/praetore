@@ -12,8 +12,13 @@
 //! `install` wraps user and project scope only, so a raw entry above a
 //! wrapped one runs the server with no policy and no receipt while `verify`
 //! still passes. `doctor` resolves the winner and says so.
+//!
+//! It also says whether Claude Code's own tools are governed in the project:
+//! whether a `hook run` ([`crate::hook`]) for this home is installed, as
+//! `hook install` writes it, and not turned off by a settings file.
 
 use crate::gate::Mode;
+use crate::hook;
 use crate::install;
 use crate::json::JsonValue;
 use crate::shown::Show;
@@ -118,9 +123,8 @@ pub struct ClaudeCodeConfig {
     /// The project directory, absolute (the key of `projects` in
     /// `~/.claude.json`).
     pub project: PathBuf,
-    /// Settings files that exist, lowest precedence first: user
-    /// `settings.json`, project `.claude/settings.json`,
-    /// `.claude/settings.local.json`.
+    /// The settings files of [`settings_paths`] that exist, lowest
+    /// precedence first.
     pub settings: Vec<(PathBuf, JsonValue)>,
 }
 
@@ -141,13 +145,22 @@ pub fn managed_mcp_paths() -> Vec<PathBuf> {
 
 /// The settings files Claude Code reads for `project`, lowest precedence
 /// first (existing or not).
+///
+/// The local file is the one [`hook::local_settings_path`] resolves. One
+/// left in `project` itself by a Claude Code before 2.1.211 is read too,
+/// below it.
 pub fn settings_paths(user_home: Option<&Path>, project: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(home) = user_home {
         paths.push(home.join(".claude").join("settings.json"));
     }
     paths.push(project.join(".claude").join("settings.json"));
-    paths.push(project.join(".claude").join("settings.local.json"));
+    let local = hook::local_settings_path(project, user_home);
+    let in_project = project.join(".claude").join("settings.local.json");
+    if !same_path(&local, &in_project) {
+        paths.push(in_project);
+    }
+    paths.push(local);
     paths
 }
 
@@ -661,6 +674,126 @@ fn user_config_path(config: &ClaudeCodeConfig) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("~/.claude.json"))
 }
 
+/// Whether Claude Code's own tools are governed in the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookReport {
+    /// A `hook run` for this home is in `source` and Claude Code runs it.
+    Active { source: PathBuf, mode: Mode },
+    /// No `hook run` in any settings file. `rules` when the policy has rules
+    /// for [`hook::SERVER`], which then apply to nothing.
+    Absent { rules: bool },
+    /// A `hook run` is in `source` and does not govern this project.
+    Broken { source: PathBuf, why: String },
+    /// `managed-settings.json` turns off every hook but its own.
+    Overruled { managed: PathBuf },
+}
+
+impl HookReport {
+    /// Having no hook is not a failure unless the policy counts on it.
+    pub fn is_failure(&self) -> bool {
+        match self {
+            HookReport::Active { .. } => false,
+            HookReport::Absent { rules } => *rules,
+            HookReport::Broken { .. } | HookReport::Overruled { .. } => true,
+        }
+    }
+
+    /// The lines `doctor` prints last. `install` is the command that fixes
+    /// or adds the hook.
+    pub fn render(&self, install: &str) -> String {
+        const TOOLS: &str = "Claude Code's own tools";
+        match self {
+            HookReport::Active { source, mode } => format!(
+                "OK   {TOOLS}: hook in {}\n     mode {}\n     not covered: files named with @ in a prompt, what an allowed Bash command does, and a session started with --settings that turns hooks off\n",
+                source.shown(),
+                match mode {
+                    Mode::Enforce => "enforce: DENY blocks the tool",
+                    Mode::Observe => "observe: a DENY is recorded and the tool still runs",
+                }
+            ),
+            HookReport::Absent { rules: false } => format!(
+                "not covered: {TOOLS} (Read, Write, Edit, Bash and the rest): no praetore-mcp hook in this project, so no rule applies to them and they leave no receipt\n     to govern them: {install}\n"
+            ),
+            HookReport::Absent { rules: true } => format!(
+                "FAIL {TOOLS}: the policy has rules for {} but this project has no praetore-mcp hook: they apply to nothing\n     fix: {install}\n",
+                hook::SERVER
+            ),
+            HookReport::Broken { source, why } => format!(
+                "FAIL {TOOLS}: hook in {}: NOT governed by this home ({why})\n     fix: {install}\n",
+                source.shown()
+            ),
+            HookReport::Overruled { managed } => format!(
+                "FAIL {TOOLS}: {} lets no project hook run, so the praetore-mcp hook does not; ask the administrator who deploys it\n",
+                managed.shown()
+            ),
+        }
+    }
+}
+
+/// The `managed-settings.json` next to a `managed-mcp.json` path.
+pub fn managed_settings_path(managed_mcp: &Path) -> PathBuf {
+    managed_mcp.with_file_name("managed-settings.json")
+}
+
+/// Resolves the hook of a project. Hooks of every settings file run;
+/// `disableAllHooks` is read from the highest one that sets it. `managed` is
+/// `managed-settings.json`, the only managed source read.
+pub fn diagnose_hook(
+    settings: &[(PathBuf, JsonValue)],
+    managed: Option<&(PathBuf, JsonValue)>,
+    expected: &Expected,
+    rules: bool,
+) -> HookReport {
+    if let Some((managed, doc)) = managed
+        && (hook::disable_all(doc) == Some(true)
+            || doc.get("allowManagedHooksOnly") == Some(&JsonValue::Bool(true)))
+        && settings.iter().any(|(_, doc)| !hook::find(doc).is_empty())
+    {
+        return HookReport::Overruled {
+            managed: managed.clone(),
+        };
+    }
+    let off = settings
+        .iter()
+        .rev()
+        .find_map(|(path, doc)| Some((path, hook::disable_all(doc)?)))
+        .filter(|(_, disabled)| *disabled)
+        .map(|(path, _)| format!("disableAllHooks is true in {}", path.shown()));
+    let mut broken = None;
+    for (source, doc) in settings.iter().rev() {
+        for found in hook::find(doc) {
+            let why = match (&off, found.mode) {
+                (Some(off), _) => off.clone(),
+                _ if found.exe != expected.exe => format!(
+                    "runs {}, not the running praetore-mcp {}",
+                    found.exe.shown(),
+                    expected.exe.shown()
+                ),
+                _ if !same_dir(&found.dir, &expected.dir) => format!(
+                    "for home {}, not {}",
+                    found.dir.shown(),
+                    expected.dir.shown()
+                ),
+                (_, Some(mode)) if expected.mode.is_some_and(|wanted| wanted != mode) => {
+                    format!("in mode {}, not the one asked for", mode.as_str())
+                }
+                (_, Some(mode)) if found.as_written => {
+                    return HookReport::Active {
+                        source: source.clone(),
+                        mode,
+                    };
+                }
+                _ => "edited: not the entry hook install writes, so it may miss tools or let a call run when it fails".to_owned(),
+            };
+            broken.get_or_insert(HookReport::Broken {
+                source: source.clone(),
+                why,
+            });
+        }
+    }
+    broken.unwrap_or(HookReport::Absent { rules })
+}
+
 /// The lines `doctor` prints for the servers, then the summary.
 pub fn render(reports: &[ServerReport], enable_all: &[PathBuf]) -> String {
     let mut out = String::new();
@@ -721,13 +854,8 @@ pub fn render(reports: &[ServerReport], enable_all: &[PathBuf]) -> String {
         "summary: {} server(s): {governed} governed, {not_governed} not governed, {undefined} not defined, {warnings} warning(s)\n",
         reports.len()
     ));
-    out.push_str(OWN_TOOLS);
     out
 }
-
-/// What no verdict above covers. `doctor` answers "is this server
-/// governed", and a person reads that as "is my agent governed".
-const OWN_TOOLS: &str = "not covered: Claude Code's own tools (Read, Write, Edit, Bash and the rest) never pass through praetore-mcp: no rule above applies to them and they leave no receipt\n";
 
 #[cfg(test)]
 mod tests {
@@ -1043,6 +1171,33 @@ mod tests {
         assert_eq!(names, ["loc", "prj", "usr"]);
     }
 
+    /// `managed-settings.json` is at a fixed system path, so this is the
+    /// only test of it.
+    #[test]
+    fn managed_settings_overrule_the_hook() {
+        let mut local = doc("{}");
+        hook::install_into(&mut local, expected().exe, HOME.to_owned(), None).unwrap();
+        let settings = [(PathBuf::from("/p/a/.claude/settings.local.json"), local)];
+        let report = |managed: &str| {
+            let managed = (PathBuf::from("/m/managed-settings.json"), doc(managed));
+            diagnose_hook(&settings, Some(&managed), &expected(), false)
+        };
+        for managed in [
+            r#"{"allowManagedHooksOnly":true}"#,
+            r#"{"disableAllHooks":true}"#,
+        ] {
+            assert!(
+                matches!(report(managed), HookReport::Overruled { .. }),
+                "{managed}"
+            );
+            assert!(report(managed).is_failure());
+        }
+        assert!(matches!(
+            report(r#"{"allowManagedHooksOnly":false}"#),
+            HookReport::Active { .. }
+        ));
+    }
+
     #[test]
     fn render_escapes_names_and_counts() {
         let cfg = config(
@@ -1062,9 +1217,9 @@ mod tests {
         assert!(text.contains("OK   s\\u{1b}[2K:"), "{text}");
         assert!(text.contains("FAIL raw:"), "{text}");
         assert!(text.contains("FAIL none: not defined"), "{text}");
-        assert!(text.ends_with(&format!(
-            "summary: 3 server(s): 1 governed, 1 not governed, 1 not defined, 0 warning(s)\n{OWN_TOOLS}"
-        )));
+        assert!(text.ends_with(
+            "summary: 3 server(s): 1 governed, 1 not governed, 1 not defined, 0 warning(s)\n"
+        ));
         assert_eq!(reports.iter().filter(|r| r.is_failure()).count(), 2);
     }
 }

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- **praetore-mcp: `hook install` governs Claude Code's own tools.** `Read`,
+  `Write`, `Edit`, `Bash` and the rest are evaluated as tools of the server
+  `claude-code`, with the same policy, journal and approvals as `wrap`, and
+  leave the same signed receipts. No Rust needed. Per project, observe by
+  default, with `--dry-run`, confirmation, backup and `hook uninstall`. Any
+  failure blocks the call (needs Claude Code 2.1.295 or later for a hook
+  that cannot start). `doctor` says whether the hook is active, and exits 1
+  when it is turned off, edited or missing while the policy has rules for
+  it.
+
+### Fixed
+
+- **praetore-mcp: `doctor` reads the local settings file Claude Code reads.**
+  In a subdirectory or a linked worktree of a git repository it looked for
+  `.claude/settings.local.json` there, not at the root of the main checkout,
+  and missed the `.mcp.json` approvals in it.
+
 ## 0.3.8 - 2026-12-24
 
 ### Added

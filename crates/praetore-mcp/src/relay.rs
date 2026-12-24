@@ -45,7 +45,7 @@ pub struct WrapOptions {
 
 /// Evaluator that fails every call when the gate could not be loaded, so
 /// enforce mode fails closed while non-tools traffic keeps working.
-struct GateOrError(Result<Gate, String>);
+pub(crate) struct GateOrError(pub(crate) Result<Gate, String>);
 
 impl Evaluator for GateOrError {
     fn evaluate(&mut self, server: &str, params: &Value) -> Result<Verdict, GateError> {
