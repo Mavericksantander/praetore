@@ -97,6 +97,32 @@
   `issuer-pin.json` and `approver-pin.json` are read through one
   descriptor too, with their size limit enforced while reading.
 
+- **praetore-mcp: `verify` fails when `wrap` could not append the next
+  receipt.** A blank line at the end of the daily file, a whitespace-only
+  later `*.jsonl` file, or a symlink in place of `receipts/` or of the
+  daily file made `wrap` refuse to append, so every call is refused, in
+  both modes, until the journal is repaired (see Breaking), while `verify`,
+  with both heads, said OK, because the chain and its head were intact.
+  `verify` now finds the next position with the same function as `wrap`
+  (`journal::next_entry`) and reports
+  `FAIL journal: wrap cannot append the next receipt (...)`, exit 1, with
+  or without the heads. A daily file that exists but does not open for
+  append right now (read-only) is a `WARNING journal:` line after the
+  summary, not a failure, since permissions can change before the next
+  call. `verify` sees either state only while the journal stays in it:
+  once the journal is repaired, `verify` with the heads kept earlier says
+  OK again. This check alone does not stop calls from running without a
+  receipt; observe refusing them does. The dashboard shows the same
+  failure. Pinned by `crates/praetore-mcp/tests/journal_appendable.rs`.
+
+- **praetore-mcp: the `verify` summary counts failed receipts, not
+  failure messages.** `N receipts: V verified, F failed` now has
+  `F = N - V`. A failure of the journal as a whole (a head that does not
+  match, `wrap` unable to append, the approval journal) is still its own
+  `FAIL` line and still makes the result FAIL with exit 1, but it is no
+  longer counted as a failed receipt (a journal of two lines with one bad
+  line said `1 verified, 2 failed`; it now says `1 verified, 1 failed`).
+
 - **praetore-mcp: `policy deny|require-approval|allow --arg-path-prefix`
   writes the resolved path.** A prefix that exists and goes through a
   symlink (`/tmp/x` on macOS) was written as given, with a warning that
