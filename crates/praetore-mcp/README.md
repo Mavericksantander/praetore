@@ -29,7 +29,25 @@ what it does not cover, and has a troubleshooting table.
 
 ## Install
 
-To install `praetore-mcp` v0.3.6 without Rust and without cloning the
+The latest release, without Rust (macOS, or Linux x86_64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Mavericksantander/praetore/main/install.sh | sh
+```
+
+[`install.sh`](../../install.sh) downloads the archive for this machine and
+the release's `SHA256SUMS`, refuses an archive with another digest or a
+binary that reports another version, and then writes one file,
+`~/.local/bin/praetore-mcp`. It edits no shell startup file and no client
+config. Run it again to update. `PRAETORE_VERSION=vX.Y.Z` picks a release and
+`PRAETORE_INSTALL_DIR` another directory. The digest comes from the same
+release as the archive: it finds a damaged or swapped archive, not a
+compromised release (for that, check the
+[signature](../../docs/operations.md#release-artifact-integrity)). A file
+that `curl` writes has no quarantine attribute, so macOS runs it without the
+`xattr` step below.
+
+By hand: to install `praetore-mcp` v0.3.6 without Rust and without cloning the
 repository, download one archive and `SHA256SUMS` from the published
 [v0.3.6 release](https://github.com/Mavericksantander/praetore/releases/tag/v0.3.6)
 (commit `27ceddbbd295162ca351ea5dfa47fe8bb37315a3`, not a build of the
@@ -141,8 +159,9 @@ python3 -I scripts/mcp-smoke.py target/release/praetore-mcp
 ## Quickstart: Claude Code, from nothing to verified receipts
 
 Five commands. Run them in a project directory that has a `README.md` and a
-`.env`. The first one needs Rust (see Install); `install --add` is not in the
-v0.3.6 release binaries.
+`.env`. The first one needs Rust (see Install); `install --add` is not in v0.3.7
+or earlier, so a binary from `install.sh` cannot run this quickstart until a
+later release is published.
 
 <!-- quickstart:claude-code:begin -->
 ```sh

@@ -4,6 +4,12 @@
 
 ### Added
 
+- **`install.sh`: install or update `praetore-mcp` from the latest release
+  with one command, without Rust.** It checks the archive against the
+  release's `SHA256SUMS` and the version the binary reports before it
+  replaces `~/.local/bin/praetore-mcp`. CI runs it against a local release
+  server and against the published release.
+
 - **praetore-mcp: `install --client claude-code --add NAME -- <command>`
   adds a server already wrapped.** It writes the stdio server to user scope
   (`~/.claude.json`, or `--config FILE`) behind `wrap`, then wraps the other
