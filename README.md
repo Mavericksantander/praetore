@@ -82,7 +82,7 @@ in this repository, see
 [Install from the v0.3.6 release](docs/install-prebuilt.md).
 The commands in this Quickstart stay a from-source path.
 For `praetore-mcp` in front of an MCP server in Claude Code, from nothing to
-two verified receipts in five commands, see
+two verified receipts in six commands and no Rust, see
 [Quickstart: Claude Code](crates/praetore-mcp/README.md#quickstart-claude-code-from-nothing-to-verified-receipts).
 
 Run the self-contained example from the repository root:

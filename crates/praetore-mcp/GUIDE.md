@@ -365,7 +365,7 @@ it happened next to the heads you keep.
 
 ### A first set of rules for a server
 
-From the release after 0.3.7. `init` writes a policy with no rules, so in
+From 0.3.8. `init` writes a policy with no rules, so in
 observe every receipt says DENY by default deny, the harmless calls
 included. `policy suggest` proposes a first rule for each tool of one
 server, from its `tools/list`:
@@ -518,7 +518,7 @@ Portuguese.
 
 ### Keeping the dashboard on without a terminal (macOS)
 
-From the release after 0.3.7. `praetore-mcp dashboard` stops when its
+From 0.3.8. `praetore-mcp dashboard` stops when its
 terminal closes. On macOS, `service install` keeps it running for your
 user:
 

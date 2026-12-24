@@ -4,9 +4,10 @@
 //! the README is the only place they are written. Each one runs through
 //! `/bin/sh` from an empty `HOME`, in a project directory with a
 //! `README.md` and a `.env`. Two programs on `PATH` stand in for the
-//! network: `cargo` (its `install` copies the binary built from this
-//! checkout to `~/.cargo/bin`) and `npx` (starts the `fake_server`
-//! example). Before the last command the test acts as Claude Code: it
+//! network: `curl` (for the URL of this repository's `install.sh` it prints
+//! a script that puts the binary built from this checkout where
+//! `install.sh` does; `scripts/test-install.py` tests the real one) and
+//! `npx` (starts the `fake_server` example). Before the last command the test acts as Claude Code: it
 //! starts the one server `install` wrote to `~/.claude.json`, exactly as
 //! written there, and sends one allowed and one forbidden `tools/call`.
 #![cfg(unix)]
@@ -28,7 +29,16 @@ const END: &str = "<!-- quickstart:claude-code:end -->";
 /// The number of commands of the quickstart. A change that needs one more
 /// command to reach the first verified receipts has to raise this number,
 /// in a diff a reviewer reads.
-const COMMANDS: usize = 5;
+const COMMANDS: usize = 6;
+
+/// The first command, whole: the one line that may use a pipe. CI runs the
+/// same script against the published release.
+const INSTALL: &str =
+    "curl -fsSL https://raw.githubusercontent.com/Mavericksantander/praetore/main/install.sh | sh";
+
+/// The second one: `install.sh` edits no shell startup file, and macOS has
+/// no `~/.local/bin` on `PATH`.
+const ON_PATH: &str = r#"export PATH="$HOME/.local/bin:$PATH""#;
 
 /// What would let one README line run more than one command.
 const SHELL_COMPOSITION: &[&str] = &[";", "&", "|", "`", "$(", "\\", "<", ">"];
@@ -79,6 +89,8 @@ struct Sandbox {
     home: PathBuf,
     project: PathBuf,
     path: String,
+    /// The `export` lines run so far: they last as long as the shell.
+    exports: String,
 }
 
 impl Sandbox {
@@ -109,14 +121,14 @@ impl Sandbox {
             server.display()
         );
         write_program(
-            &shims.join("cargo"),
+            &shims.join("curl"),
             &format!(
                 "#!/bin/sh\n\
-                 case \" $* \" in\n\
-                 \" install \"*\" praetore-mcp \"*) ;;\n\
-                 *) echo \"cargo stand-in: only 'install ... praetore-mcp' is supported, got: $*\" >&2; exit 64 ;;\n\
-                 esac\n\
-                 mkdir -p \"$HOME/.cargo/bin\" && cp {} \"$HOME/.cargo/bin/praetore-mcp\"\n",
+                 [ \"curl $* | sh\" = {} ] || {{ echo \"curl stand-in: unexpected $*\" >&2; exit 64; }}\n\
+                 cat <<'EOF'\n\
+                 mkdir -p \"$HOME/.local/bin\" && cp {} \"$HOME/.local/bin/praetore-mcp\"\n\
+                 EOF\n",
+                sh_quote(Path::new(INSTALL)),
                 sh_quote(binary)
             ),
         );
@@ -124,16 +136,13 @@ impl Sandbox {
             &shims.join("npx"),
             &format!("#!/bin/sh\nexec {}\n", sh_quote(&server)),
         );
-        let path = format!(
-            "{}:{}:/usr/bin:/bin",
-            home.join(".cargo/bin").display(),
-            shims.display()
-        );
+        let path = format!("{}:/usr/bin:/bin", shims.display());
         Self {
             _temp: temp,
             home,
             project,
             path,
+            exports: String::new(),
         }
     }
 
@@ -153,7 +162,7 @@ impl Sandbox {
     /// Runs one README line.
     fn run(&self, line: &str) -> Output {
         self.command("/bin/sh")
-            .args(["-c", line])
+            .args(["-c", &format!("{}{line}", self.exports)])
             .stdin(Stdio::null())
             .output()
             .unwrap()
@@ -238,7 +247,8 @@ fn reply(replies: &[Value], id: u32) -> &Value {
 #[test]
 fn the_readme_quickstart_is_one_command_per_line_and_within_the_budget() {
     let commands = quickstart_commands(&readme());
-    for command in &commands {
+    assert_eq!(commands[..2], [INSTALL, ON_PATH]);
+    for command in &commands[1..] {
         for token in SHELL_COMPOSITION {
             assert!(
                 !command.contains(token),
@@ -253,11 +263,12 @@ fn the_readme_quickstart_is_one_command_per_line_and_within_the_budget() {
         commands.len()
     );
     assert!(
-        commands[0].starts_with("cargo install ") && commands[0].contains(" praetore-mcp "),
-        "the first command installs praetore-mcp: `{}`",
-        commands[0]
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../install.sh")
+            .is_file(),
+        "the script the first command runs is not in the repository"
     );
-    for command in &commands[1..] {
+    for command in &commands[2..] {
         assert!(
             command.starts_with("praetore-mcp "),
             "after the install, every command is praetore-mcp itself (nothing to install or \
@@ -275,12 +286,16 @@ fn the_readme_quickstart_is_one_command_per_line_and_within_the_budget() {
 fn the_readme_quickstart_reaches_two_verified_receipts_from_an_empty_home() {
     let commands = quickstart_commands(&readme());
     let (verify, setup) = commands.split_last().unwrap();
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
     assert_eq!(fs::read_dir(&sandbox.home).unwrap().count(), 0);
 
     for line in setup {
         let out = sandbox.run(line);
         assert!(out.status.success(), "{}", shown(line, &out));
+        if line.starts_with("export ") {
+            sandbox.exports.push_str(line);
+            sandbox.exports.push('\n');
+        }
     }
 
     // Not a quickstart command: `doctor` with no options must agree with
