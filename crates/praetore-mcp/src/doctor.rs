@@ -338,28 +338,41 @@ fn same_dir(a: &str, b: &str) -> bool {
 /// What a definition is, for the policy of this home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// A wrap for this home and mode, under this name.
-    Governed,
-    /// A wrap for another home, mode or name: the receipts, if any, land
+    /// A wrap for this home, under this name, in the mode `wrap` will run.
+    Governed(Mode),
+    /// A wrap for another home or name, or not in the mode asked for: the receipts, if any, land
     /// elsewhere or under another server name.
     OtherWrap(String),
     /// A plain (or remote) definition: no policy, no receipt.
     Raw,
 }
 
-/// The target a wrap must match to be governed: this binary, home and mode.
+/// The target a wrap must match to be governed: this binary and home, and
+/// the mode when the caller asks for one.
 #[derive(Debug, Clone)]
 pub struct Expected {
     /// [`install::running_exe`]: the binary `install` writes.
     pub exe: String,
     pub dir: String,
-    pub mode: Mode,
+    /// `--mode` of `doctor`. `None` accepts both modes: which one a server
+    /// runs in is reported, not judged.
+    pub mode: Option<Mode>,
+}
+
+/// The mode an entry's `wrap` runs in: `--mode`, or observe without it.
+/// `None` for an entry that is not a wrap or names no valid mode.
+fn wrap_mode(entry: &JsonValue) -> Option<Mode> {
+    match install::flag_once(&install::parsed_wrap(entry)?.options, "--mode") {
+        None => Some(Mode::Observe),
+        Some(value) => Mode::parse(value),
+    }
 }
 
 /// Classifies one entry. A wrap is governed only when it runs this very
 /// binary (the string `install` writes, [`install::runs_exe`]): any other
 /// file named `praetore-mcp`, such as one a repository ships, is not.
-/// Then the home, the mode and the name the receipts carry must match.
+/// Then the home and the name the receipts carry must match, and the mode
+/// must be a valid one (the one asked for, if any).
 pub fn classify(name: &str, entry: &JsonValue, expected: &Expected) -> Verdict {
     if install::is_claude_code_remote(entry) {
         return Verdict::Raw;
@@ -386,19 +399,18 @@ pub fn classify(name: &str, entry: &JsonValue, expected: &Expected) -> Verdict {
             expected.dir.shown()
         ));
     }
-    let mode = match install::flag_once(&parsed.options, "--mode") {
-        None => Some(Mode::Observe),
-        Some(value) => Mode::parse(value),
+    let mode = match wrap_mode(entry) {
+        Some(mode) if expected.mode.is_none_or(|wanted| wanted == mode) => mode,
+        _ => {
+            return Verdict::OtherWrap(format!(
+                "wrapped in mode {}, not {}",
+                install::flag_once(&parsed.options, "--mode")
+                    .unwrap_or("(none)")
+                    .shown(),
+                expected.mode.map_or("observe or enforce", Mode::as_str)
+            ));
+        }
     };
-    if mode != Some(expected.mode) {
-        return Verdict::OtherWrap(format!(
-            "wrapped in mode {}, not {}",
-            install::flag_once(&parsed.options, "--mode")
-                .unwrap_or("(none)")
-                .shown(),
-            expected.mode.as_str()
-        ));
-    }
     let wrapped_name = install::flag_once(&parsed.options, "--name");
     if wrapped_name.is_some_and(|n| n != name) {
         return Verdict::OtherWrap(format!(
@@ -407,7 +419,7 @@ pub fn classify(name: &str, entry: &JsonValue, expected: &Expected) -> Verdict {
             name.shown()
         ));
     }
-    Verdict::Governed
+    Verdict::Governed(mode)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -425,7 +437,7 @@ pub struct ServerReport {
 
 impl ServerReport {
     pub fn is_failure(&self) -> bool {
-        !matches!(self.winner, Some((_, Verdict::Governed)))
+        !matches!(self.winner, Some((_, Verdict::Governed(_))))
     }
 
     pub fn verdict(&self) -> Option<&Verdict> {
@@ -443,17 +455,27 @@ pub struct Commands {
     pub program: String,
     /// ` --dir <home>`, as `cli::dir_suffix` writes it.
     pub dir_suffix: String,
-    pub mode: Mode,
+    /// `--mode` of `doctor`, if given.
+    pub mode: Option<Mode>,
 }
 
 impl Commands {
-    fn install(&self, config: &Path) -> String {
+    /// The mode a fix installs `entry` in: the one asked for, else the one
+    /// the entry already has, so that a fix never moves a server from
+    /// enforce to observe. A raw entry gets observe, `install`'s default.
+    fn mode_for(&self, entry: Option<&JsonValue>) -> Mode {
+        self.mode
+            .or_else(|| entry.and_then(wrap_mode))
+            .unwrap_or(Mode::Observe)
+    }
+
+    fn install(&self, config: &Path, entry: Option<&JsonValue>) -> String {
         format!(
             "{} install --client claude-code --config {}{} --mode {}",
             self.program,
             crate::commands::dir(config),
             self.dir_suffix,
-            self.mode.as_str()
+            self.mode_for(entry).as_str()
         )
     }
 
@@ -536,7 +558,7 @@ fn diagnose_one(
     let governed_below = definitions.iter().find(|def| {
         winner != Some(def)
             && def.is_active()
-            && classify(name, &def.entry, expected) == Verdict::Governed
+            && matches!(classify(name, &def.entry, expected), Verdict::Governed(_))
     });
 
     for def in &definitions {
@@ -544,7 +566,7 @@ fn diagnose_one(
             continue;
         }
         let shadow = classify(name, &def.entry, expected);
-        if shadow == Verdict::Governed {
+        if matches!(shadow, Verdict::Governed(_)) {
             continue;
         }
         match &def.approval {
@@ -566,7 +588,7 @@ fn diagnose_one(
 
     let winner = winner.map(|def| (def.clone(), classify(name, &def.entry, expected)));
     match &winner {
-        Some((_, Verdict::Governed)) => {}
+        Some((_, Verdict::Governed(_))) => {}
         None => {
             if let Some((path, _)) = &config.managed {
                 fixes.push(format!(
@@ -578,7 +600,7 @@ fn diagnose_one(
                 fixes.push(format!(
                     "define it (claude mcp add -s user {} -- <command> [args]), then run {}",
                     crate::commands::quote(name),
-                    commands.install(&user_config_path(config))
+                    commands.install(&user_config_path(config), None)
                 ));
                 fixes.push(format!(
                     "or remove the rules whose target is {} ({} policy list{})",
@@ -595,7 +617,7 @@ fn diagnose_one(
                 commands.program,
                 commands.dir_suffix,
                 crate::commands::quote(name),
-                commands.mode.as_str()
+                commands.mode_for(Some(&def.entry)).as_str()
             )),
             Scope::Local => {
                 fixes.push(remove_command(name, Scope::Local));
@@ -603,7 +625,7 @@ fn diagnose_one(
                     if let Some(add) = add_user_command(name, &def.entry) {
                         fixes.push(add);
                     }
-                    fixes.push(commands.install(&user_config_path(config)));
+                    fixes.push(commands.install(&user_config_path(config), Some(&def.entry)));
                 }
             }
             Scope::Project | Scope::User => {
@@ -617,7 +639,7 @@ fn diagnose_one(
                     if matches!(verdict, Verdict::OtherWrap(_)) {
                         fixes.push(commands.uninstall(&def.source));
                     }
-                    fixes.push(commands.install(&def.source));
+                    fixes.push(commands.install(&def.source, Some(&def.entry)));
                 }
             }
         },
@@ -655,9 +677,15 @@ pub fn render(reports: &[ServerReport], enable_all: &[PathBuf]) -> String {
     for report in reports {
         let name = report.name.shown();
         match &report.winner {
-            Some((def, Verdict::Governed)) => {
+            Some((def, Verdict::Governed(mode))) => {
                 governed += 1;
                 out.push_str(&format!("OK   {name}: {}\n", def.describe()));
+                out.push_str(match mode {
+                    Mode::Enforce => "     mode enforce: DENY is not forwarded\n",
+                    Mode::Observe => {
+                        "     mode observe: a DENY is recorded and the call still runs\n"
+                    }
+                });
             }
             Some((def, Verdict::Raw)) => {
                 not_governed += 1;
@@ -693,8 +721,13 @@ pub fn render(reports: &[ServerReport], enable_all: &[PathBuf]) -> String {
         "summary: {} server(s): {governed} governed, {not_governed} not governed, {undefined} not defined, {warnings} warning(s)\n",
         reports.len()
     ));
+    out.push_str(OWN_TOOLS);
     out
 }
+
+/// What no verdict above covers. `doctor` answers "is this server
+/// governed", and a person reads that as "is my agent governed".
+const OWN_TOOLS: &str = "not covered: Claude Code's own tools (Read, Write, Edit, Bash and the rest) never pass through praetore-mcp: no rule above applies to them and they leave no receipt\n";
 
 #[cfg(test)]
 mod tests {
@@ -716,7 +749,7 @@ mod tests {
         Expected {
             exe: "/opt/bin/praetore-mcp".to_owned(),
             dir: HOME.to_owned(),
-            mode: Mode::Observe,
+            mode: None,
         }
     }
 
@@ -724,7 +757,7 @@ mod tests {
         Commands {
             program: "/opt/bin/praetore-mcp".to_owned(),
             dir_suffix: format!(" --dir {HOME}"),
-            mode: Mode::Observe,
+            mode: None,
         }
     }
 
@@ -745,16 +778,33 @@ mod tests {
     #[test]
     fn classify_needs_this_home_mode_and_name() {
         let ok = doc(&wrapped("fs", HOME, "observe"));
-        assert_eq!(classify("fs", &ok, &expected()), Verdict::Governed);
+        assert_eq!(
+            classify("fs", &ok, &expected()),
+            Verdict::Governed(Mode::Observe)
+        );
         let other_home = doc(&wrapped("fs", "/elsewhere", "observe"));
         assert!(matches!(
             classify("fs", &other_home, &expected()),
             Verdict::OtherWrap(why) if why.contains("home")
         ));
-        let other_mode = doc(&wrapped("fs", HOME, "enforce"));
+        // Without a mode asked for, both are governed and reported.
+        let enforce = doc(&wrapped("fs", HOME, "enforce"));
+        assert_eq!(
+            classify("fs", &enforce, &expected()),
+            Verdict::Governed(Mode::Enforce)
+        );
+        let asked = Expected {
+            mode: Some(Mode::Observe),
+            ..expected()
+        };
         assert!(matches!(
-            classify("fs", &other_mode, &expected()),
-            Verdict::OtherWrap(why) if why.contains("mode")
+            classify("fs", &enforce, &asked),
+            Verdict::OtherWrap(why) if why == "wrapped in mode enforce, not observe"
+        ));
+        let invalid = doc(&wrapped("fs", HOME, "off"));
+        assert!(matches!(
+            classify("fs", &invalid, &expected()),
+            Verdict::OtherWrap(why) if why == "wrapped in mode off, not observe or enforce"
         ));
         let other_name = doc(&wrapped("git", HOME, "observe"));
         assert!(matches!(
@@ -765,7 +815,10 @@ mod tests {
         let no_mode = doc(&format!(
             r#"{{"command":"/opt/bin/praetore-mcp","args":["wrap","--dir","{HOME}","--","srv"]}}"#
         ));
-        assert_eq!(classify("fs", &no_mode, &expected()), Verdict::Governed);
+        assert_eq!(
+            classify("fs", &no_mode, &expected()),
+            Verdict::Governed(Mode::Observe)
+        );
         assert_eq!(
             classify("fs", &doc(r#"{"command":"npx"}"#), &expected()),
             Verdict::Raw
@@ -815,7 +868,7 @@ mod tests {
         let mut other = config(&user, None);
         other.project = PathBuf::from("/p/other");
         let report = one(&other, "fs");
-        assert_eq!(report.verdict(), Some(&Verdict::Governed));
+        assert_eq!(report.verdict(), Some(&Verdict::Governed(Mode::Observe)));
     }
 
     #[test]
@@ -829,7 +882,7 @@ mod tests {
         let project = r#"{"mcpServers":{"fs":{"command":"npx","args":["-y","srv"]}}}"#;
 
         let pending = one(&config(&user_wrapped("{}"), Some(project)), "fs");
-        assert_eq!(pending.verdict(), Some(&Verdict::Governed));
+        assert_eq!(pending.verdict(), Some(&Verdict::Governed(Mode::Observe)));
         assert_eq!(pending.warnings.len(), 1, "{pending:?}");
         assert!(pending.warnings[0].contains("the moment the project's servers are approved"));
 
@@ -865,7 +918,7 @@ mod tests {
             ),
             "fs",
         );
-        assert_eq!(rejected.verdict(), Some(&Verdict::Governed));
+        assert_eq!(rejected.verdict(), Some(&Verdict::Governed(Mode::Observe)));
         assert!(rejected.warnings[0].contains("rejected"), "{rejected:?}");
     }
 
@@ -954,6 +1007,24 @@ mod tests {
         );
     }
 
+    /// A fix that says `--mode observe` for a server in enforce would tell
+    /// the person to turn the protection off.
+    #[test]
+    fn a_fix_keeps_the_mode_the_entry_has() {
+        for mode in ["enforce", "observe"] {
+            let user = format!(
+                r#"{{"mcpServers":{{"fs":{}}}}}"#,
+                wrapped("fs", "/other", mode)
+            );
+            let fs = one(&config(&user, None), "fs");
+            assert!(
+                fs.fixes[1].ends_with(&format!(" --mode {mode}")),
+                "{:?}",
+                fs.fixes
+            );
+        }
+    }
+
     #[test]
     fn wrapped_for_lists_every_scope_of_this_project() {
         let user = format!(
@@ -991,9 +1062,9 @@ mod tests {
         assert!(text.contains("OK   s\\u{1b}[2K:"), "{text}");
         assert!(text.contains("FAIL raw:"), "{text}");
         assert!(text.contains("FAIL none: not defined"), "{text}");
-        assert!(text.ends_with(
-            "summary: 3 server(s): 1 governed, 1 not governed, 1 not defined, 0 warning(s)\n"
-        ));
+        assert!(text.ends_with(&format!(
+            "summary: 3 server(s): 1 governed, 1 not governed, 1 not defined, 0 warning(s)\n{OWN_TOOLS}"
+        )));
         assert_eq!(reports.iter().filter(|r| r.is_failure()).count(), 2);
     }
 }

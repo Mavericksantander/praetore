@@ -357,15 +357,21 @@ fn wrap_for_another_home_or_mode_fails() {
             fx.wrapped(fx.dir_str(), "enforce")
         ),
     );
-    let out = fx.doctor(&[]);
+    let out = fx.doctor(&["--mode", "observe"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(
         text(&out.stdout).contains("wrapped in mode enforce, not observe"),
         "{out:?}"
     );
-    // With --mode enforce the same entry is governed.
-    let out = fx.doctor(&["--mode", "enforce"]);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    // Asked for enforce, or for no mode, the same entry is governed.
+    for args in [&["--mode", "enforce"][..], &[]] {
+        let out = fx.doctor(args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(
+            text(&out.stdout).contains("     mode enforce: DENY is not forwarded\n"),
+            "{out:?}"
+        );
+    }
 }
 
 /// (6) A policy target with no definition in any scope.
