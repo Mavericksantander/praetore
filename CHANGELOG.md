@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **praetore-mcp: `hook install` governs Claude Code's own tools.** `Read`,
+  `Write`, `Edit`, `Bash` and the rest are evaluated as tools of the server
+  `claude-code`, with the same policy, journal and approvals as `wrap`, and
+  leave the same signed receipts. No Rust needed. Per project, observe by
+  default, with `--dry-run`, confirmation, backup and `hook uninstall`. Any
+  failure blocks the call (needs Claude Code 2.1.295 or later for a hook
+  that cannot start). A call that another hook changes after it was
+  evaluated gets a second receipt of what ran, and `verify` fails when the
+  policy does not permit it. `verify` also fails when a refused call ran
+  anyway or the event after the tool cannot be read. `doctor` says whether
+  the hook is active, and exits 1 when it is turned off, edited or missing
+  while the policy has rules for it.
+
 ### Changed
 
 - **The install guides pin v0.3.8, in two pages instead of five.** Only
@@ -14,6 +29,10 @@
 
 ### Fixed
 
+- **praetore-mcp: `doctor` reads the local settings file Claude Code reads.**
+  In a subdirectory or a linked worktree of a git repository it looked for
+  `.claude/settings.local.json` there, not at the root of the main checkout,
+  and missed the `.mcp.json` approvals in it.
 - **README: `verify` does not read a v0.3.3 journal.** It said that those
   lines verify as unchained; they fail, as `verify --help` says.
 

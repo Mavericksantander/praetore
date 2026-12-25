@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -34,6 +35,9 @@ pub const PATH_CHECK_CONTEXT_KEY: &str = "praetore.path_check";
 /// approval, the approval id it consumed. It is signed with the intent, so
 /// the receipts journal records which approval each forwarded call used.
 pub const APPROVAL_CONTEXT_KEY: &str = "praetore.approval_id";
+/// Context key binding a receipt of `hook run` to one tool call of Claude
+/// Code: a [`ToolUse`].
+pub const TOOL_USE_CONTEXT_KEY: &str = "praetore.tool_use";
 /// Value the engine sees instead of a path that does not resolve to itself.
 /// It is not absolute, so core's `PathPrefix` treats it as unsafe: it
 /// matches every DENY / REQUIRE_APPROVAL `PathPrefix` rule and no ALLOW one.
@@ -98,6 +102,73 @@ impl DenyEffect {
             Self::Blocked => "blocked",
             Self::NotApplied => "not_applied",
         }
+    }
+}
+
+/// One tool call of Claude Code, as an event of `hook run` names it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolUseCall {
+    pub id: String,
+    /// Of all the arguments, also when the receipt holds only their digest.
+    pub arguments_sha256: String,
+}
+
+/// What a `hook run` receipt says about the tool call it is about. Another
+/// hook can change the arguments after they were evaluated, so what was
+/// asked and what ran are told apart here (`docs/formal/HookCall.tla`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolUse {
+    /// Evaluated before it ran: the decision was applied.
+    Asked(ToolUseCall),
+    /// It had already run, and no receipt covers it.
+    Ran {
+        call: ToolUseCall,
+        uncovered: Uncovered,
+    },
+    /// It had already run, and the event that says with which arguments
+    /// could not be read. `id` when that much was.
+    Unread { id: Option<String> },
+}
+
+/// Why no receipt covers a call that ran. `asked` is the receipt of the same
+/// call before it ran.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Uncovered {
+    NeverAsked,
+    /// It ran with other arguments.
+    Changed {
+        asked: String,
+    },
+    /// That decision did not let it run.
+    Refused {
+        asked: String,
+    },
+}
+
+impl ToolUseCall {
+    pub fn new(id: &str, arguments: &Value) -> Self {
+        let bytes = serde_json::to_vec(arguments).unwrap_or_default();
+        Self {
+            id: id.to_owned(),
+            arguments_sha256: sha256_hex(&bytes),
+        }
+    }
+}
+
+impl ToolUse {
+    /// The tool use a receipt signs; `None` for a receipt of `wrap`.
+    pub fn of(evidence: &Evidence) -> Result<Option<Self>, String> {
+        evidence
+            .context
+            .get(TOOL_USE_CONTEXT_KEY)
+            .map(|value| {
+                serde_json::from_value(value.clone())
+                    .map_err(|e| format!("invalid {TOOL_USE_CONTEXT_KEY}: {e}"))
+            })
+            .transpose()
     }
 }
 
@@ -372,6 +443,11 @@ pub struct Gate {
     path_keys: BTreeSet<String>,
     /// Expected values of those conditions, for the case/normalization check.
     path_prefixes: BTreeSet<String>,
+    /// `PRAETORE_MCP_APPROVAL_TTL_SECONDS`, from a caller whose environment
+    /// is the person's ([`Gate::with_approval_ttl_env`]).
+    approval_ttl_env: Option<OsString>,
+    /// Signed into every receipt, for `hook run`.
+    tool_use: Option<ToolUse>,
 }
 
 /// Parameter keys that some rule matches with `PathPrefix`.
@@ -1150,7 +1226,40 @@ impl Gate {
             journal: Journal::new(home),
             path_keys,
             path_prefixes,
+            approval_ttl_env: None,
+            tool_use: None,
         })
+    }
+
+    /// The gate itself reads no environment variable: a project's settings
+    /// set those of `hook run`.
+    pub fn with_approval_ttl_env(mut self, value: Option<OsString>) -> Self {
+        self.approval_ttl_env = value;
+        self
+    }
+
+    pub fn for_tool_use(mut self, tool_use: ToolUse) -> Self {
+        self.tool_use = Some(tool_use);
+        self
+    }
+
+    /// The receipt of a call that already ran: evaluated and journaled, and
+    /// never held for approval or matched with one.
+    pub fn record_ran(&self, server: &str, params: &Value) -> Result<Evidence, GateError> {
+        self.recorded(self.evaluate_evidence(server, params)?)
+    }
+
+    /// The receipt of a call that ran and whose event could not be read: a
+    /// signed DENY that no rule decides.
+    pub fn record_unread(&self, server: &str, event: &UnparsedLine) -> Result<Evidence, GateError> {
+        self.recorded(self.unparsed_evidence(server, event)?)
+    }
+
+    fn recorded(&self, evidence: Evidence) -> Result<Evidence, GateError> {
+        self.journal
+            .record(&evidence)
+            .map_err(|e| GateError::Failed(e.to_string()))?;
+        Ok(evidence)
     }
 
     /// Whether some rule matches an argument with `PathPrefix`.
@@ -1357,6 +1466,10 @@ impl Gate {
         if let Some(id) = approval_id {
             request = request.with_context(APPROVAL_CONTEXT_KEY, Value::String(id.to_owned()));
         }
+        if let Some(tool_use) = &self.tool_use {
+            let value = serde_json::to_value(tool_use).map_err(|e| e.to_string())?;
+            request = request.with_context(TOOL_USE_CONTEXT_KEY, value);
+        }
         let now = OffsetDateTime::now_utc();
         request
             .sign_intent_v2(
@@ -1432,7 +1545,10 @@ impl Evaluator for Gate {
         use crate::approvals::HoldOrForward;
         Ok(
             match crate::approvals::on_require_approval(
-                &self.home,
+                crate::approvals::TtlSources {
+                    home: &self.home,
+                    env: self.approval_ttl_env.as_deref(),
+                },
                 server,
                 params,
                 &evidence,

@@ -1315,6 +1315,7 @@ pub fn receipt_view(line: &LineVerdict, approval_status: &BTreeMap<String, Strin
             ("authority_subject", &checks.authority_subject),
             ("audience", &checks.audience),
             ("mode", &checks.mode),
+            ("execution", &checks.execution),
         ] {
             other_checks.insert(name.into(), check_view(Some(check)));
         }

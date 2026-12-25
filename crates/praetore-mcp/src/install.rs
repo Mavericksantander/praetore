@@ -206,7 +206,7 @@ pub fn command_line(entry: &JsonValue) -> String {
         .join(" ")
 }
 
-fn string_args(entry: &JsonValue) -> Option<Vec<String>> {
+pub(crate) fn string_args(entry: &JsonValue) -> Option<Vec<String>> {
     match entry.get("args") {
         None => Some(Vec::new()),
         Some(JsonValue::Array(values)) => values
@@ -217,7 +217,7 @@ fn string_args(entry: &JsonValue) -> Option<Vec<String>> {
     }
 }
 
-fn is_praetore_command(command: &str) -> bool {
+pub(crate) fn is_praetore_command(command: &str) -> bool {
     let file = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let stem = file.strip_suffix(".exe").unwrap_or(file);
     stem == "praetore-mcp"
@@ -747,6 +747,50 @@ pub fn render_member(original: &str, doc: &JsonValue, key: &str) -> Result<Strin
     }
 }
 
+/// [`render_member`] for each of `keys`, in order; a key `doc` does not have
+/// is cut out of the text. Everything else in `doc` must equal `original`.
+pub fn render_members(original: &str, doc: &JsonValue, keys: &[&str]) -> Result<String, String> {
+    let mut text = original.to_owned();
+    let mut partial = if original.trim().is_empty() {
+        JsonValue::Object(Vec::new())
+    } else {
+        JsonValue::parse(original)?
+    };
+    for key in keys {
+        match doc.get(key) {
+            Some(value) => {
+                partial.set(key, value.clone(), None);
+                text = render_member(&text, &partial, key)?;
+            }
+            None if partial.remove(key).is_some() => text = cut_member(&text, key)?,
+            None => {}
+        }
+    }
+    match JsonValue::parse(&text) {
+        Ok(reparsed) if &reparsed == doc => Ok(text),
+        _ => Err(format!(
+            "internal error: rewriting only {keys:?} would change other content; nothing was written"
+        )),
+    }
+}
+
+/// `text` without the top-level member `key`, and without the comma and
+/// whitespace that joined it to its neighbour.
+fn cut_member(text: &str, key: &str) -> Result<String, String> {
+    let top = scan_top_level(text)?;
+    let members = &top.members;
+    let index = members
+        .iter()
+        .position(|member| member.key == key)
+        .ok_or_else(|| format!("internal error: no {key:?} to remove"))?;
+    let (from, to) = match (index.checked_sub(1), members.get(index + 1)) {
+        (Some(previous), _) => (members[previous].value_end, members[index].value_end),
+        (None, Some(next)) => (members[index].key_start, next.key_start),
+        (None, None) => (top.start + 1, top.end - 1),
+    };
+    Ok(format!("{}{}", &text[..from], &text[to..]))
+}
+
 /// Pretty JSON with `indent` as the unit, for a value that sits one level
 /// deep (its inner lines are indented once more).
 fn pretty_with(value: &JsonValue, indent: &str) -> String {
@@ -762,6 +806,7 @@ fn pretty_with(value: &JsonValue, indent: &str) -> String {
 
 struct Member {
     key: String,
+    key_start: usize,
     value_start: usize,
     value_end: usize,
     /// Whitespace before the key on its own line, or `None` when the key
@@ -867,6 +912,7 @@ fn scan_top_level(text: &str) -> Result<TopLevel, String> {
         let end = value_end(value_start).ok_or_else(bad)?;
         members.push(Member {
             key,
+            key_start,
             value_start,
             value_end: end,
             indent,

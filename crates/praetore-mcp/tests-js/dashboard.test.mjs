@@ -1036,11 +1036,11 @@ test("the integrity checks list says when one use per approval does not hold", a
 
 // What the page writes for each effect a DENY can have, per language.
 const DENY_WORDS = {
-  es: { blocked: "Bloqueadas", sub: (n) => `+ ${n} denegadas en observe, no bloqueadas`, hudBlocked: "BLOQUEADA",
+  es: { blocked: "Bloqueadas", sub: (n) => `+ ${n} denegadas, no bloqueadas`, hudBlocked: "BLOQUEADA",
     hudRan: "DENEGADA · NO BLOQUEADA", tagBlocked: "Bloqueada", tagRan: "Denegada · no bloqueada", note: "observe: registrada, no aplicada" },
-  en: { blocked: "Blocked", sub: (n) => `+ ${n} denied in observe, not blocked`, hudBlocked: "BLOCKED",
+  en: { blocked: "Blocked", sub: (n) => `+ ${n} denied, not blocked`, hudBlocked: "BLOCKED",
     hudRan: "DENIED · NOT BLOCKED", tagBlocked: "Blocked", tagRan: "Denied · not blocked", note: "observe: recorded, not applied" },
-  pt: { blocked: "Bloqueadas", sub: (n) => `+ ${n} negadas em observe, não bloqueadas`, hudBlocked: "BLOQUEADA",
+  pt: { blocked: "Bloqueadas", sub: (n) => `+ ${n} negadas, não bloqueadas`, hudBlocked: "BLOQUEADA",
     hudRan: "NEGADA · NÃO BLOQUEADA", tagBlocked: "Bloqueada", tagRan: "Negada · não bloqueada", note: "observe: registrada, não aplicada" },
 };
 
@@ -1080,6 +1080,27 @@ test("a DENY that observe forwarded is never counted, drawn or listed as blocked
     assert.equal(count(list, w.tagRan), 2, `${lang}: ${list}`);
     assert.equal(count(list, w.tagBlocked), 1, `${lang}: ${list}`);
   }
+});
+
+test("a changed call that ran fails verify without cutting the chain or being blamed on observe", async () => {
+  const state = fixture("healthy");
+  const reason = "the tool ran with arguments the policy does not permit (DENY)";
+  const pick = (rows) => rows.find((r) => r.decision === "DENY");
+  for (const row of [pick(state.recent), pick(state.page.receipts)]) {
+    Object.assign(row, { mode: "enforce", verified: false, deny_effect: "not_applied" });
+    row.checks.execution = { status: "fail", error: reason };
+  }
+  for (const [lang, w] of Object.entries(DENY_WORDS)) {
+    const p = await pageIn(lang, state);
+    const hud = drawn(p, "hud").map((t) => t.text);
+    assert.equal(hud.filter((t) => t === w.hudRan).length, 1, `${lang}: ${hud.join("\n")}`);
+    assert.ok(!hud.some((t) => t.includes(w.note)), `${lang}: ${hud.join("\n")}`);
+  }
+  const p = page({ hash: "#/chain" });
+  await p.start(state);
+  const texts = p.canvas("chain").texts.map((t) => t.text);
+  assert.ok(!texts.some((t) => t.startsWith("la cadena se corta aquí")), texts.join("\n"));
+  assert.equal(texts.filter((t) => t.startsWith("verify falla: the tool ran")).length, 1, texts.join("\n"));
 });
 
 test("in enforce every DENY is blocked and the home has no observe line", async () => {

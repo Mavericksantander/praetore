@@ -45,7 +45,7 @@ pub struct WrapOptions {
 
 /// Evaluator that fails every call when the gate could not be loaded, so
 /// enforce mode fails closed while non-tools traffic keeps working.
-struct GateOrError(Result<Gate, String>);
+pub(crate) struct GateOrError(pub(crate) Result<Gate, String>);
 
 impl Evaluator for GateOrError {
     fn evaluate(&mut self, server: &str, params: &Value) -> Result<Verdict, GateError> {
@@ -466,7 +466,8 @@ pub fn other_namespace_launcher(command: &str, args: &[String]) -> Option<String
 
 pub fn run(options: WrapOptions) -> i32 {
     let started_at = OffsetDateTime::now_utc();
-    let gate = Gate::load(&options.home, options.mode);
+    let gate = Gate::load(&options.home, options.mode)
+        .map(|gate| gate.with_approval_ttl_env(crate::approvals::ttl_env()));
     // Without a gate no receipt can be written, so there is nothing to
     // observe: both modes refuse every tools/call (fail closed) and gate the
     // rest of the traffic as enforce does. Other MCP traffic still flows, so

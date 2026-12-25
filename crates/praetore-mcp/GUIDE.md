@@ -699,10 +699,13 @@ wrote a report. On Windows a session ended with Ctrl-C writes none.
 
 Read these before relying on anything above.
 
-1. **Only MCP `tools/call` through a wrapped server is governed.** Tools the
-   client runs itself never reach `praetore-mcp`: the Read/Write/Bash tools
-   of Claude Code (including Code sessions inside Claude Desktop), Cursor's
-   built-in edit and terminal tools, and computer use. In the macOS check, a
+1. **Only MCP `tools/call` through a wrapped server is governed, and Claude
+   Code's own tools where you ran `praetore-mcp hook install`** (see
+   [Claude Code's own tools](README.md#claude-codes-own-tools) and its
+   limits). Any other tool the client runs itself never reaches
+   `praetore-mcp`: the Read/Write/Bash tools of Claude Code without that
+   hook (including Code sessions inside Claude Desktop), Cursor's built-in
+   edit and terminal tools, and computer use. In the macOS check, a
    Code session wrote the file that the policy denies, and
    `praetore-mcp receipts` showed no receipt at all, because no `tools/call`
    was sent. If the agent has another route to the same resource, a `deny`

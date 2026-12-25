@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -316,7 +317,7 @@ struct JournalEntry {
 /// free it. Otherwise `held` is journaled and a pending id is registered (or
 /// reused) for the person to approve from a terminal.
 pub fn on_require_approval(
-    home: &Home,
+    sources: TtlSources<'_>,
     server: &str,
     params: &Value,
     held: &Evidence,
@@ -325,7 +326,7 @@ pub fn on_require_approval(
 ) -> HoldOrForward {
     let mut written = None;
     match hold_or_forward(
-        home,
+        sources,
         server,
         params,
         held,
@@ -349,7 +350,7 @@ pub fn on_require_approval(
 }
 
 fn hold_or_forward(
-    home: &Home,
+    sources: TtlSources<'_>,
     server: &str,
     params: &Value,
     held: &Evidence,
@@ -357,6 +358,7 @@ fn hold_or_forward(
     journal: &dyn Fn(&Evidence) -> Result<PathBuf, JournalError>,
     written: &mut Option<Written>,
 ) -> Result<HoldOrForward, String> {
+    let home = sources.home;
     let binding = binding_from_call(server, params, held)?;
     if held.decision.outcome != DecisionOutcome::RequireApproval {
         return Err("approval handling called for a call that is not REQUIRE_APPROVAL".into());
@@ -402,8 +404,8 @@ fn hold_or_forward(
             journaled: journaled.clone(),
         });
         let path = journaled?;
-        let pending =
-            reuse_or_create_pending(home, &entries, &binding, held, now, approval_ttl(home)?)?;
+        let ttl = approval_ttl(sources)?;
+        let pending = reuse_or_create_pending(home, &entries, &binding, held, now, ttl)?;
         Ok(HoldOrForward::Hold {
             journaled: path,
             message: hold_message(home, &pending),
@@ -609,7 +611,13 @@ pub fn decide(
         })?;
         // The signed window is the retained receipt's timestamp plus the
         // TTL. A pending file that names another window is not signed.
-        let window = ApprovalWindow::from_retained(&evidence, approval_ttl(home)?)?;
+        let window = ApprovalWindow::from_retained(
+            &evidence,
+            approval_ttl(TtlSources {
+                home,
+                env: ttl_env().as_deref(),
+            })?,
+        )?;
         let pending_created = pending["created_at"].as_str().unwrap_or("");
         if pending_created != window.created_at() || info.expiry.text() != window.expires_at() {
             if info.expiry.is_expired_at(now) {
@@ -1615,6 +1623,19 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// Where [`approval_ttl`] looks. `env` is [`ttl_env`] where the environment
+/// is the person's, and `None` in `hook run`.
+#[derive(Clone, Copy)]
+pub struct TtlSources<'a> {
+    pub home: &'a Home,
+    pub env: Option<&'a OsStr>,
+}
+
+/// `PRAETORE_MCP_APPROVAL_TTL_SECONDS` of this process.
+pub fn ttl_env() -> Option<OsString> {
+    std::env::var_os("PRAETORE_MCP_APPROVAL_TTL_SECONDS")
+}
+
 /// How long a pending approval stays open. Every source that is set is
 /// read and checked first: `PRAETORE_MCP_APPROVAL_TTL_SECONDS`,
 /// `approval_ttl_seconds` in `DIR/config.toml` and the file
@@ -1624,8 +1645,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// order is used, or 600. `wrap` calls this before it starts, so a bad
 /// value stops it at startup; the config value also reaches `wrap` when
 /// the MCP client passes it a filtered environment.
-pub fn approval_ttl(home: &Home) -> Result<Duration, String> {
-    let env = match std::env::var_os("PRAETORE_MCP_APPROVAL_TTL_SECONDS") {
+pub fn approval_ttl(sources: TtlSources<'_>) -> Result<Duration, String> {
+    let TtlSources { home, env } = sources;
+    let env = match env {
         Some(raw) => {
             let raw = raw
                 .to_str()
