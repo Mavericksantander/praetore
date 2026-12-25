@@ -217,7 +217,13 @@ fn a_valid_receipt_is_ok_and_exposes_the_view_fields() {
     for name in ["agent", "attester", "authority"] {
         assert_check(&row["signatures"][name]["check"], "ok", None);
     }
-    for name in ["shape", "authority_subject", "audience", "mode"] {
+    for name in [
+        "shape",
+        "authority_subject",
+        "audience",
+        "mode",
+        "execution",
+    ] {
         assert_check(&row["checks"][name], "ok", None);
     }
     assert_eq!(

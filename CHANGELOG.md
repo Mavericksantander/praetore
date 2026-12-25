@@ -10,7 +10,9 @@
   leave the same signed receipts. No Rust needed. Per project, observe by
   default, with `--dry-run`, confirmation, backup and `hook uninstall`. Any
   failure blocks the call (needs Claude Code 2.1.295 or later for a hook
-  that cannot start). `doctor` says whether the hook is active, and exits 1
+  that cannot start). A call that another hook changes after it was
+  evaluated gets a second receipt of what ran, and `verify` fails when the
+  policy does not permit it. `doctor` says whether the hook is active, and exits 1
   when it is turned off, edited or missing while the policy has rules for
   it.
 

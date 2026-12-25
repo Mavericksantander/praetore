@@ -2143,8 +2143,10 @@ fn the_chain_is_cut_where_verify_fails_and_the_receipt_is_rebuilt() {
     let js = include_str!("../src/dashboard/app.js");
     // The diagram cuts the link at that receipt and says why.
     assert!(js.contains("if (r.order) return r.order;"));
-    assert!(js.contains("const cut = entry.kind === \"receipt\" ? breakReason(entry.r) : null;"));
-    assert!(js.contains("ctx.fillText(clipText(ctx, `${t(\"c_cut\")}: ${cut}`"));
+    assert!(js.contains("const cut = entry.kind === \"receipt\" ? chainCut(entry.r) : null;"));
+    assert!(js.contains(
+        "ctx.fillText(clipText(ctx, `${t(chainCut(r) ? \"c_cut\" : \"l_unverified\")}: ${cut}`"
+    ));
     // The drawer rebuilds the receipt with seq, prev and verify's result.
     let drawer = js
         .split("function drawerSummary(")

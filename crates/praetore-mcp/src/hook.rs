@@ -2,15 +2,22 @@
 //! `Edit`, `Bash` and the rest) with the policy, journal and approvals that
 //! `wrap` uses for MCP servers.
 //!
-//! `hook run` is the `PreToolUse` command: one process per tool call, the
-//! event on stdin. The call is evaluated as tool `<tool_name>` of the server
-//! [`SERVER`], through the same [`proxy::decide`] as a `tools/call`, and the
-//! answer is the exit code: 0 leaves the call to Claude Code's own
-//! permissions, 2 blocks it. An [`Answer::Proceed`] cannot be built without
-//! the id of a receipt that is on disk, so every other path blocks
-//! (`docs/formal/HookCall.tla`). What the process cannot answer itself (it
-//! does not start, is killed, times out) is closed by `onFailure: "block"`
-//! in the entry `hook install` writes.
+//! `hook run` is the command of the three [`EVENTS`]: one process per event,
+//! which it reads on stdin. On `PreToolUse` it decides the call. The call is
+//! evaluated as tool `<tool_name>` of the server [`SERVER`], through the same
+//! [`proxy::decide`] as a `tools/call`, and the answer is the exit code: 0
+//! leaves the call to Claude Code's own permissions, 2 blocks it. An
+//! [`Answer::Proceed`] cannot be built without the id of a receipt that is on
+//! disk, so every other path blocks (`docs/formal/HookCall.tla`). What the
+//! process cannot answer itself (it does not start, is killed, times out) is
+//! closed by `onFailure: "block"` in the entry `hook install` writes.
+//!
+//! Another hook can change the arguments after that decision
+//! (`updatedInput`), and Claude Code runs the changed ones. The two events
+//! after the tool carry what ran: when it is not what was evaluated,
+//! [`ran`] evaluates it and journals a second receipt, which `verify` fails
+//! when the policy does not permit it. That records the change; it cannot
+//! prevent it.
 //!
 //! `hook install` writes `.claude/settings.local.json`
 //! ([`local_settings_path`]) with an explicit `disableAllHooks: false`: that
@@ -18,10 +25,11 @@
 //! which could otherwise turn every hook off.
 
 use crate::{
-    gate::{Evaluator, Gate, Mode},
+    gate::{Evaluator, Gate, Mode, Stage, ToolUse},
     install::{self, WrapTarget},
     json::JsonValue,
     proxy::{self, CallDecision, ToolCall},
+    receipts,
     relay::GateOrError,
     store::Home,
 };
@@ -45,7 +53,14 @@ const TIMEOUT_SECONDS: u32 = 60;
 pub(crate) const ORIGINAL_DISABLE_ABSENT: &str = "--orig-disable-all-hooks-absent";
 const DISABLE_KEY: &str = "disableAllHooks";
 const HOOKS_KEY: &str = "hooks";
-const EVENT: &str = "PreToolUse";
+/// Before a tool runs, after it succeeded and after it failed. The same
+/// entry is installed for each.
+const EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
+/// The events whose hooks can change the arguments of a call
+/// (`updatedInput`).
+const REWRITE_EVENTS: [&str; 2] = ["PreToolUse", "PermissionRequest"];
+/// Longer than any id Claude Code sends; it is kept in the receipt.
+const MAX_TOOL_USE_ID_BYTES: usize = 256;
 /// The members of the settings file `hook install` writes, in the order it
 /// adds them.
 pub const SETTINGS_KEYS: [&str; 2] = [DISABLE_KEY, HOOKS_KEY];
@@ -62,38 +77,48 @@ pub enum Answer {
     Block(String),
 }
 
-/// The tool call of a `PreToolUse` event.
-fn parse_event(input: &[u8]) -> Result<ToolCall, String> {
+/// One event of [`EVENTS`].
+struct Event {
+    call: ToolCall,
+    /// The tool use, as an evaluation before it ran names it.
+    tool_use: ToolUse,
+    /// The tool already ran, with these arguments.
+    ran: bool,
+}
+
+fn parse_event(input: &[u8]) -> Result<Event, String> {
     let text = std::str::from_utf8(input).map_err(|_| "the event is not UTF-8")?;
     let event = JsonValue::parse(text).map_err(|e| format!("the event is not strict JSON: {e}"))?;
     let text_of = |key: &str| event.get(key).and_then(JsonValue::as_str);
-    if text_of("hook_event_name") != Some(EVENT) {
-        return Err(format!("the event is not {EVENT}"));
-    }
+    let ran = match text_of("hook_event_name") {
+        Some("PreToolUse") => false,
+        Some("PostToolUse" | "PostToolUseFailure") => true,
+        _ => return Err(format!("the event is not one of {}", EVENTS.join(", "))),
+    };
+    let id = text_of("tool_use_id")
+        .filter(|id| !id.is_empty() && id.len() <= MAX_TOOL_USE_ID_BYTES)
+        .ok_or("the event has no usable tool_use_id")?;
     let tool = text_of("tool_name").ok_or("the event has no tool_name")?;
     let arguments = event
         .get("tool_input")
-        .ok_or("the event has no tool_input")?;
-    Ok(ToolCall {
-        id: None,
-        params: json!({"name": tool, "arguments": arguments.to_value()}),
+        .ok_or("the event has no tool_input")?
+        .to_value();
+    Ok(Event {
+        tool_use: ToolUse::asked(id, &arguments),
+        call: ToolCall {
+            id: None,
+            params: json!({"name": tool, "arguments": arguments}),
+        },
+        ran,
     })
 }
 
-/// Decides one event. The text of a block is what Claude reads: for a policy
+/// Decides one call before it runs. The text of a block is what Claude reads: for a policy
 /// decision it is what an MCP client gets (no rule named), and for a call
 /// that got no receipt it says why.
-pub fn answer(input: &[u8], mode: Mode, evaluator: &mut dyn Evaluator) -> Answer {
-    let call = match parse_event(input) {
-        Ok(call) => call,
-        Err(error) => {
-            return Answer::Block(format!(
-                "PRÆTORE could not read this tool call, so it was refused (fail closed): {error}"
-            ));
-        }
-    };
+fn answer(call: &ToolCall, mode: Mode, evaluator: &mut dyn Evaluator) -> Answer {
     let mut warnings = Vec::new();
-    match proxy::decide(mode, SERVER, &call, evaluator, &mut warnings) {
+    match proxy::decide(mode, SERVER, call, evaluator, &mut warnings) {
         CallDecision::Forward(Some(receipt)) => Answer::Proceed { receipt },
         // A declared Safety action, which `wrap` forwards ungoverned. No tool
         // of Claude Code is one.
@@ -105,13 +130,52 @@ pub fn answer(input: &[u8], mode: Mode, evaluator: &mut dyn Evaluator) -> Answer
     }
 }
 
-/// Exit code for `answer`, with the reason of a block on `stderr`. A panic
+/// Compares what ran with what was evaluated. Arguments no receipt had
+/// evaluated are evaluated now and get their own receipt. `Err` is what
+/// Claude reads: the tool cannot be undone.
+fn ran(home: &Home, mode: Mode, event: Event) -> Result<(), String> {
+    let Event {
+        call, mut tool_use, ..
+    } = event;
+    let asked = receipts::asked(home, &tool_use.id)?;
+    if let Some((_, digest)) = &asked
+        && *digest == tool_use.arguments_sha256
+    {
+        return Ok(());
+    }
+    tool_use.stage = Stage::Ran {
+        instead_of: asked.map(|(id, _)| id),
+    };
+    let evidence = Gate::load(home, mode)?
+        .for_tool_use(tool_use)
+        .record_ran(SERVER, &call.params)
+        .map_err(|error| error.to_string())?;
+    receipts::check_ran(&evidence)
+        .map_err(|error| format!("{error}. Evidence id: {}", evidence.evidence_id))
+}
+
+/// What `hook run` does with one event; `Err` is the text of exit 2.
+fn handle(home: &Home, mode: Mode, input: &[u8]) -> Result<(), String> {
+    let event = parse_event(input).map_err(|error| {
+        format!("PRÆTORE could not read this tool call, so it was refused (fail closed): {error}")
+    })?;
+    if event.ran {
+        return ran(home, mode, event).map_err(|error| format!("PRÆTORE, after the call: {error}"));
+    }
+    let gate = Gate::load(home, mode).map(|gate| gate.for_tool_use(event.tool_use));
+    match answer(&event.call, mode, &mut GateOrError(gate)) {
+        Answer::Proceed { .. } => Ok(()),
+        Answer::Block(text) => Err(text),
+    }
+}
+
+/// Exit code for `outcome`, with the reason of a block on `stderr`. A panic
 /// is a block too: its own exit code (101) would let the call run in a
 /// Claude Code older than `onFailure`.
-fn exit_code(answer: impl FnOnce() -> Answer, stderr: &mut dyn Write) -> i32 {
-    let text = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(answer)) {
-        Ok(Answer::Proceed { .. }) => return 0,
-        Ok(Answer::Block(text)) => text,
+fn exit_code(outcome: impl FnOnce() -> Result<(), String>, stderr: &mut dyn Write) -> i32 {
+    let text = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(outcome)) {
+        Ok(Ok(())) => return 0,
+        Ok(Err(text)) => text,
         Err(_) => "PRÆTORE failed on this tool call, so it was refused (fail closed).".into(),
     };
     // Blocks with or without a reader for the reason.
@@ -121,7 +185,7 @@ fn exit_code(answer: impl FnOnce() -> Answer, stderr: &mut dyn Write) -> i32 {
 
 /// `hook run`: answers the event on stdin.
 pub fn run(home: &Home, mode: Mode) -> i32 {
-    let decide = || {
+    let outcome = || {
         let limit = crate::relay::MAX_CLIENT_LINE_BYTES;
         let mut input = Vec::new();
         match std::io::stdin()
@@ -129,16 +193,16 @@ pub fn run(home: &Home, mode: Mode) -> i32 {
             .take(limit as u64 + 1)
             .read_to_end(&mut input)
         {
-            Err(error) => Answer::Block(format!(
+            Err(error) => Err(format!(
                 "PRÆTORE could not read this tool call, so it was refused (fail closed): {error}"
             )),
-            Ok(_) if input.len() > limit => Answer::Block(format!(
+            Ok(_) if input.len() > limit => Err(format!(
                 "PRÆTORE refused this tool call: it is over {limit} bytes."
             )),
-            Ok(_) => answer(&input, mode, &mut GateOrError(Gate::load(home, mode))),
+            Ok(_) => handle(home, mode, &input),
         }
     };
-    exit_code(decide, &mut std::io::stderr())
+    exit_code(outcome, &mut std::io::stderr())
 }
 
 /// A `hook run` handler found in a settings file.
@@ -149,7 +213,8 @@ pub struct Installed {
     pub mode: Option<Mode>,
     original_disable_absent: bool,
     /// The group and handler are what `hook install` writes: nothing added
-    /// (`if`, `async`), removed (`onFailure`) or changed (`matcher`).
+    /// (`if`, `async`), removed (`onFailure`) or changed (`matcher`), and
+    /// the same for every one of [`EVENTS`].
     pub as_written: bool,
 }
 
@@ -191,8 +256,8 @@ fn group(target: &WrapTarget, original_disable_absent: bool) -> JsonValue {
     ])
 }
 
-/// `handler` of `group`, when it is a `praetore-mcp hook run`.
-fn installed(group_value: &JsonValue, handler: &JsonValue) -> Option<Installed> {
+/// `handler` of `group_value`, when it is a `praetore-mcp hook run`.
+fn installed(doc: &JsonValue, group_value: &JsonValue, handler: &JsonValue) -> Option<Installed> {
     let exe = handler.get("command").and_then(JsonValue::as_str)?;
     let args = install::string_args(handler)?;
     if !install::is_praetore_command(exe) || !args.starts_with(&["hook".into(), "run".into()]) {
@@ -207,7 +272,11 @@ fn installed(group_value: &JsonValue, handler: &JsonValue) -> Option<Installed> 
             dir: dir.to_owned(),
             mode,
         };
-        *group_value == group(&target, original_disable_absent)
+        let written = group(&target, original_disable_absent);
+        *group_value == written
+            && EVENTS
+                .iter()
+                .all(|event| groups(doc, event).contains(&written))
     });
     Some(Installed {
         exe: exe.to_owned(),
@@ -218,9 +287,9 @@ fn installed(group_value: &JsonValue, handler: &JsonValue) -> Option<Installed> 
     })
 }
 
-fn groups(doc: &JsonValue) -> &[JsonValue] {
+fn groups<'a>(doc: &'a JsonValue, event: &str) -> &'a [JsonValue] {
     doc.get(HOOKS_KEY)
-        .and_then(|hooks| hooks.get(EVENT))
+        .and_then(|hooks| hooks.get(event))
         .and_then(JsonValue::as_array)
         .map_or(&[], Vec::as_slice)
 }
@@ -232,12 +301,41 @@ fn handlers(group: &JsonValue) -> &[JsonValue] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Every `hook run` of a settings document.
+/// Every `hook run` of a settings document, in any of [`EVENTS`].
 pub fn find(doc: &JsonValue) -> Vec<Installed> {
-    groups(doc)
+    EVENTS
         .iter()
-        .flat_map(|group| handlers(group).iter().filter_map(|h| installed(group, h)))
+        .flat_map(|event| groups(doc, event))
+        .flat_map(|group| {
+            handlers(group)
+                .iter()
+                .filter_map(|handler| installed(doc, group, handler))
+        })
         .collect()
+}
+
+/// The other hooks of a settings document that can change a call after
+/// `hook run` evaluated it. Whether they do is not in the file. One that
+/// only takes MCP tools is left out.
+pub fn rewriters(doc: &JsonValue) -> Vec<String> {
+    let mut found = Vec::new();
+    for event in REWRITE_EVENTS {
+        for group in groups(doc, event) {
+            let matcher = group.get("matcher").and_then(JsonValue::as_str);
+            if matcher.is_some_and(|matcher| matcher.starts_with("mcp__")) {
+                continue;
+            }
+            for handler in handlers(group) {
+                if installed(doc, group, handler).is_none() {
+                    let what = ["command", "url", "type"]
+                        .iter()
+                        .find_map(|key| handler.get(key).and_then(JsonValue::as_str));
+                    found.push(format!("{event} {}", what.unwrap_or("?")));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The value of `disableAllHooks` in a settings document.
@@ -255,29 +353,35 @@ fn remove(doc: &mut JsonValue) -> Vec<Installed> {
     if removed.is_empty() {
         return removed;
     }
-    let mut kept = Vec::new();
-    for mut group in groups(doc).to_vec() {
-        let left: Vec<JsonValue> = handlers(&group)
-            .iter()
-            .filter(|handler| installed(&group, handler).is_none())
-            .cloned()
-            .collect();
-        if left.len() == handlers(&group).len() {
-            kept.push(group);
-        } else if !left.is_empty() {
-            group.set("hooks", JsonValue::Array(left), None);
-            kept.push(group);
+    for event in EVENTS {
+        let before = groups(doc, event).to_vec();
+        let mut kept = Vec::new();
+        for mut group in before.clone() {
+            let left: Vec<JsonValue> = handlers(&group)
+                .iter()
+                .filter(|handler| installed(doc, &group, handler).is_none())
+                .cloned()
+                .collect();
+            if left.len() == handlers(&group).len() {
+                kept.push(group);
+            } else if !left.is_empty() {
+                group.set("hooks", JsonValue::Array(left), None);
+                kept.push(group);
+            }
+        }
+        if kept == before {
+            continue;
+        }
+        if let Some(hooks) = doc.get_mut(HOOKS_KEY) {
+            if kept.is_empty() {
+                hooks.remove(event);
+            } else {
+                hooks.set(event, JsonValue::Array(kept), None);
+            }
         }
     }
-    if let Some(hooks) = doc.get_mut(HOOKS_KEY) {
-        if kept.is_empty() {
-            hooks.remove(EVENT);
-        } else {
-            hooks.set(EVENT, JsonValue::Array(kept), None);
-        }
-        if matches!(hooks, JsonValue::Object(entries) if entries.is_empty()) {
-            doc.remove(HOOKS_KEY);
-        }
+    if matches!(doc.get(HOOKS_KEY), Some(JsonValue::Object(entries)) if entries.is_empty()) {
+        doc.remove(HOOKS_KEY);
     }
     removed
 }
@@ -298,11 +402,10 @@ pub fn install_into(
     match doc.get(HOOKS_KEY) {
         None => {}
         Some(hooks @ JsonValue::Object(_)) => {
-            if hooks
-                .get(EVENT)
-                .is_some_and(|event| event.as_array().is_none())
-            {
-                return Err(format!("\"{HOOKS_KEY}.{EVENT}\" is not an array"));
+            for event in EVENTS {
+                if hooks.get(event).is_some_and(|e| e.as_array().is_none()) {
+                    return Err(format!("\"{HOOKS_KEY}.{event}\" is not an array"));
+                }
             }
         }
         Some(_) => return Err(format!("{HOOKS_KEY:?} is not an object")),
@@ -322,10 +425,13 @@ pub fn install_into(
     if !doc.contains_key(HOOKS_KEY) {
         doc.set(HOOKS_KEY, JsonValue::Object(Vec::new()), None);
     }
-    let mut all = groups(doc).to_vec();
-    all.push(group(&WrapTarget { exe, dir, mode }, absent));
-    if let Some(hooks) = doc.get_mut(HOOKS_KEY) {
-        hooks.set(EVENT, JsonValue::Array(all), None);
+    let written = group(&WrapTarget { exe, dir, mode }, absent);
+    for event in EVENTS {
+        let mut all = groups(doc, event).to_vec();
+        all.push(written.clone());
+        if let Some(hooks) = doc.get_mut(HOOKS_KEY) {
+            hooks.set(event, JsonValue::Array(all), None);
+        }
     }
     Ok(mode)
 }
@@ -338,18 +444,31 @@ pub fn uninstall_from(doc: &mut JsonValue) {
     }
 }
 
-/// One line per `hook run` and `disableAllHooks` of `doc`, for a diff.
+/// One line per distinct `hook run`, with its events, and one for
+/// `disableAllHooks`, for a diff.
 pub fn describe(doc: &JsonValue) -> Vec<String> {
     let mut lines: Vec<String> = disable_all(doc)
         .map(|value| format!("{DISABLE_KEY}: {value}"))
         .into_iter()
         .collect();
+    let mut runs: Vec<(String, Vec<&str>)> = Vec::new();
+    for event in EVENTS {
+        for group in groups(doc, event) {
+            for handler in handlers(group) {
+                if installed(doc, group, handler).is_none() {
+                    continue;
+                }
+                let line = install::command_line(handler);
+                match runs.iter_mut().find(|(known, _)| *known == line) {
+                    Some((_, events)) => events.push(event),
+                    None => runs.push((line, vec![event])),
+                }
+            }
+        }
+    }
     lines.extend(
-        groups(doc)
-            .iter()
-            .flat_map(|group| handlers(group).iter().map(move |h| (group, h)))
-            .filter(|(group, handler)| installed(group, handler).is_some())
-            .map(|(_, handler)| format!("{EVENT}: {}", install::command_line(handler))),
+        runs.into_iter()
+            .map(|(line, events)| format!("{}: {line}", events.join(", "))),
     );
     lines
 }
@@ -449,8 +568,13 @@ mod tests {
         }
     }
 
-    const EVENT_JSON: &[u8] =
-        br#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/p/.env"}}"#;
+    fn asked() -> ToolCall {
+        parse_event(
+            br#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_use_id":"t","tool_input":{"file_path":"/p/.env"}}"#,
+        )
+        .unwrap()
+        .call
+    }
 
     /// `RunsOnlyWithReceipt` and `RunsOnlyWhenPermitted` of
     /// `docs/formal/HookCall.tla`, over every verdict the gate can return.
@@ -458,7 +582,12 @@ mod tests {
     #[test]
     fn a_call_runs_only_with_a_journaled_receipt_that_permits_it() {
         let spec = include_str!("../../../docs/formal/HookCall.tla");
-        for name in ["RunsOnlyWithReceipt ==", "RunsOnlyWhenPermitted =="] {
+        for name in [
+            "RunsOnlyWithReceipt ==",
+            "RunsOnlyWhenPermitted ==",
+            "WhatRanIsOnRecord ==",
+            "VerifyFailsOnAnUnpermittedRun ==",
+        ] {
             assert!(spec.contains(name), "the spec no longer defines {name}");
         }
         let mut proceeded = 0;
@@ -491,7 +620,7 @@ mod tests {
                                 consumed_approval: consumed.clone(),
                                 hold_message: None,
                             };
-                            let got = answer(EVENT_JSON, mode, &mut Fixed(Ok(verdict.clone())));
+                            let got = answer(&asked(), mode, &mut Fixed(Ok(verdict.clone())));
                             match got {
                                 Answer::Proceed { receipt } => {
                                     assert!(journaled.is_ok() && permitted, "{verdict:?}");
@@ -525,7 +654,7 @@ mod tests {
                     action_type: "safety:x".into(),
                 },
             ] {
-                let got = answer(EVENT_JSON, mode, &mut Fixed(Err(error.clone())));
+                let got = answer(&asked(), mode, &mut Fixed(Err(error.clone())));
                 assert!(matches!(got, Answer::Block(_)), "{mode:?} {error:?}");
             }
         }
@@ -543,10 +672,7 @@ mod tests {
             }
         }
         assert_eq!(exit_code(|| panic!("bug"), &mut Vec::new()), 2);
-        assert_eq!(exit_code(|| Answer::Block("no".into()), &mut Closed), 2);
-        let proceed = || Answer::Proceed {
-            receipt: Uuid::new_v4(),
-        };
-        assert_eq!(exit_code(proceed, &mut Closed), 0);
+        assert_eq!(exit_code(|| Err("no".into()), &mut Closed), 2);
+        assert_eq!(exit_code(|| Ok(()), &mut Closed), 0);
     }
 }

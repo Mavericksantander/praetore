@@ -223,7 +223,7 @@ the server claude-code, for example:
   praetore-mcp policy allow --id read-src --server claude-code --tool Read \\
       --arg-path-prefix file_path=/abs/project/src
 
-`install` adds a PreToolUse hook for this binary to the project's
+`install` adds a hook for this binary, before and after each tool, to the project's
 .claude/settings.local.json, with disableAllHooks set to false there so that
 the .claude/settings.json of a repository cannot turn it off. In a git
 repository that file is the one at the root of the main checkout, which
@@ -241,10 +241,14 @@ blocked still goes through Claude Code's own permissions. MCP tools
 
 Not covered: a file named with @ in a prompt (Claude Code reads it with no
 tool call), what an allowed Bash command does, and a session started with
---settings that turns hooks off.
+--settings that turns hooks off. Another hook can change a call after it is
+evaluated: that is not blocked. The hook after the tool gives what ran its
+own receipt, and `verify` fails when the policy does not permit it.
+Receipts keep the arguments in plain text up to 8 KiB, the content of a
+Write included.
 
 `uninstall` removes the hook and the disableAllHooks that install added.
-`run` is what Claude Code starts: it reads one PreToolUse event on stdin.
+`run` is what Claude Code starts: it reads one event on stdin.
 
   --project PATH  the project directory (default: the current directory)
   --dir DIR       home directory (default $PRAETORE_MCP_HOME, then ~/.praetore/mcp)
@@ -254,7 +258,7 @@ tool call), what an allowed Bash command does, and a session started with
 
 Exit code: install and uninstall: 0 on success or nothing to do, 1 if the
 file could not be read, parsed or written, or was not confirmed, 2 on a
-usage error. run: 0 lets the call go on, 2 blocks it.";
+usage error. run: 0 lets the call go on, 2 blocks it (after the tool: tells Claude).";
 
 const DOCTOR_HELP: &str =
     "Usage: praetore-mcp doctor [--dir DIR] [--client claude-code] [--project PATH]
@@ -844,8 +848,11 @@ fn cmd_wrap(args: &[String]) -> Result<i32, String> {
     }
     // Fail closed at startup: a bad approval window must not wait for the
     // first held call to show up, and must never fall back to a default.
-    crate::approvals::approval_ttl(&home)
-        .map_err(|error| format!("approval TTL: {error}; wrap did not start"))?;
+    crate::approvals::approval_ttl(crate::approvals::TtlSources {
+        home: &home,
+        env: crate::approvals::ttl_env().as_deref(),
+    })
+    .map_err(|error| format!("approval TTL: {error}; wrap did not start"))?;
     Ok(relay::run(relay::WrapOptions {
         home,
         name,
@@ -1141,8 +1148,7 @@ fn cmd_hook(args: &[String]) -> Result<i32, String> {
                 &[crate::hook::ORIGINAL_DISABLE_ABSENT],
                 false,
             )?;
-            // Nothing is taken from the environment, which a project's
-            // settings can set.
+            // A project's settings can set the environment.
             if parsed.value("--dir").is_none() || parsed.value("--mode").is_none() {
                 return Err("hook run needs --dir and --mode".into());
             }

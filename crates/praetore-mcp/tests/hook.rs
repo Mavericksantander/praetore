@@ -104,11 +104,19 @@ impl Fixture {
         )
     }
 
-    /// Starts the one hook in `settings.local.json` with `stdin`.
+    /// Starts the one hook `settings.local.json` has for the event in
+    /// `stdin` (`PreToolUse` when it names none).
     fn claude_code(&self, stdin: &[u8]) -> Output {
         let settings: Value =
             serde_json::from_str(&fs::read_to_string(self.settings()).unwrap()).unwrap();
-        let handler = &settings["hooks"]["PreToolUse"][0]["hooks"][0];
+        let event = ["PostToolUse", "PostToolUseFailure"]
+            .into_iter()
+            .find(|name| {
+                let named = format!("\"hook_event_name\":\"{name}\"");
+                String::from_utf8_lossy(stdin).contains(&named)
+            })
+            .unwrap_or("PreToolUse");
+        let handler = &settings["hooks"][event][0]["hooks"][0];
         let args: Vec<&str> = handler["args"]
             .as_array()
             .unwrap()
@@ -136,13 +144,40 @@ impl Fixture {
     }
 
     fn read_event(&self, file: &str) -> Vec<u8> {
+        self.event("PreToolUse", "t", file)
+    }
+
+    fn event(&self, name: &str, id: &str, file: &str) -> Vec<u8> {
         json!({
-            "session_id": "s", "cwd": self.project, "hook_event_name": "PreToolUse",
-            "tool_name": "Read", "tool_use_id": "t",
+            "session_id": "s", "cwd": self.project, "hook_event_name": name,
+            "tool_name": "Read", "tool_use_id": id,
             "tool_input": {"file_path": self.project.join(file)},
         })
         .to_string()
         .into_bytes()
+    }
+
+    fn allow_read(&self, id: &str, file: &str) {
+        let prefix = format!("file_path={}", self.project.join(file).display());
+        self.ok(&[
+            "policy",
+            "allow",
+            "--id",
+            id,
+            "--server",
+            "claude-code",
+            "--tool",
+            "Read",
+            "--arg-path-prefix",
+            &prefix,
+            "--dir",
+            self.dir(),
+        ]);
+    }
+
+    fn verify(&self) -> (Option<i32>, String) {
+        let out = self.run(&["verify", "--dir", self.dir()]);
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
     }
 
     fn receipts(&self) -> Vec<Evidence> {
@@ -204,21 +239,7 @@ fn an_allow_rule_lets_one_file_through_without_a_word() {
     fx.write(".env", "x");
     fx.write("README.md", "x");
     fx.install("enforce");
-    let prefix = format!("file_path={}", fx.project.join("README.md").display());
-    fx.ok(&[
-        "policy",
-        "allow",
-        "--id",
-        "readme",
-        "--server",
-        "claude-code",
-        "--tool",
-        "Read",
-        "--arg-path-prefix",
-        &prefix,
-        "--dir",
-        fx.dir(),
-    ]);
+    fx.allow_read("readme", "README.md");
     let allowed = fx.read("README.md");
     // Any output could be read as a decision and skip Claude Code's own
     // permissions.
@@ -275,14 +296,21 @@ fn every_failure_blocks_in_both_modes() {
         let fx = Fixture::new();
         fx.install(mode);
         let event = String::from_utf8(fx.read_event("README.md")).unwrap();
-        let bad: [(&str, Vec<u8>); 8] = [
+        let bad: [(&str, Vec<u8>); 10] = [
             ("empty", Vec::new()),
             ("not JSON", b"{".to_vec()),
             ("not UTF-8", b"\xff".to_vec()),
             ("not an object", b"[]".to_vec()),
             (
                 "other event",
-                event.replace("PreToolUse", "PostToolUse").into(),
+                event.replace("PreToolUse", "PermissionRequest").into(),
+            ),
+            ("no tool use id", event.replace("tool_use_id", "x").into()),
+            (
+                "long tool use id",
+                event
+                    .replace("\"t\"", &format!("{:?}", "t".repeat(257)))
+                    .into(),
             ),
             ("no tool name", event.replace("tool_name", "x").into()),
             ("no tool input", event.replace("tool_input", "x").into()),
@@ -326,6 +354,140 @@ fn an_event_over_the_limit_is_blocked() {
     assert!(fx.receipts().is_empty());
 }
 
+/// The model asks for README.md, another hook answers with `updatedInput`,
+/// and Claude Code reads .env: `verify` must not pass on that journal.
+#[test]
+fn a_denied_call_that_ran_instead_of_the_evaluated_one_fails_verify() {
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        let fx = Fixture::new();
+        fx.allow_read("readme", "README.md");
+        fx.install("enforce");
+        assert_eq!(fx.read("README.md").status.code(), Some(0));
+
+        // What ran is what was evaluated: silent, and nothing to add.
+        let same = fx.claude_code(&fx.event(event, "t", "README.md"));
+        assert_eq!(same.status.code(), Some(0), "{same:?}");
+        assert!(same.stdout.is_empty() && same.stderr.is_empty(), "{same:?}");
+        assert_eq!(fx.receipts().len(), 1);
+        assert_eq!(fx.verify().0, Some(3));
+
+        let changed = fx.claude_code(&fx.event(event, "t", ".env"));
+        assert_eq!(changed.status.code(), Some(2), "{changed:?}");
+        assert!(
+            stderr(&changed).contains("does not permit (DENY)"),
+            "{changed:?}"
+        );
+        let receipts = fx.receipts();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[1].decision.outcome, DecisionOutcome::Deny);
+        assert_eq!(
+            receipts::deny_effect(&receipts[1]).unwrap().label(),
+            "not_applied"
+        );
+        let (code, text) = fx.verify();
+        assert_eq!(code, Some(1), "{text}");
+        assert!(
+            text.contains(&format!(
+                "were changed after receipt {} evaluated the call",
+                receipts[0].evidence_id
+            )) && text.contains("FAIL 2 receipts: 1 verified, 1 failed"),
+            "{text}"
+        );
+        let table = fx.ok(&["receipts", "--dir", fx.dir()]);
+        assert!(table.contains("ran: arguments changed"), "{table}");
+    }
+}
+
+/// AskUserQuestion gets the person's answers in its arguments, and a hook
+/// may rewrite a command: a change the policy permits is on record and is
+/// not a failure.
+#[test]
+fn a_permitted_change_is_recorded_and_verify_warns() {
+    for mode in ["observe", "enforce"] {
+        let fx = Fixture::new();
+        fx.allow_read("readme", "README.md");
+        if mode == "enforce" {
+            fx.allow_read("other", "OTHER.md");
+        }
+        fx.install(mode);
+        assert_eq!(fx.read("README.md").status.code(), Some(0));
+        let changed = fx.claude_code(&fx.event("PostToolUse", "t", "OTHER.md"));
+        assert_eq!(changed.status.code(), Some(0), "{mode}: {changed:?}");
+        assert_eq!(fx.receipts().len(), 2);
+        let (code, text) = fx.verify();
+        assert_eq!(code, Some(3), "{mode}: {text}");
+        assert!(text.contains("WARNING 1 tool call(s)"), "{mode}: {text}");
+    }
+}
+
+/// Each call is compared with its own evaluation, not with the last one
+/// (the id `enforce` is also other text of every receipt here),
+/// and one that was never evaluated is not taken for a match.
+#[test]
+fn what_ran_is_compared_with_the_receipt_of_its_own_tool_use() {
+    let fx = Fixture::new();
+    fx.allow_read("readme", "README.md");
+    fx.allow_read("other", "OTHER.md");
+    fx.install("enforce");
+    for (id, file) in [("enforce", "README.md"), ("b", "OTHER.md")] {
+        let out = fx.claude_code(&fx.event("PreToolUse", id, file));
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+    let out = fx.claude_code(&fx.event("PostToolUse", "enforce", "README.md"));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(fx.receipts().len(), 2);
+
+    let out = fx.claude_code(&fx.event("PostToolUse", "c", ".env"));
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(stderr(&out).contains("never evaluated"), "{out:?}");
+    // A receipt of what ran is not an evaluation before it ran.
+    let again = fx.claude_code(&fx.event("PostToolUse", "c", ".env"));
+    assert_eq!(again.status.code(), Some(2), "{again:?}");
+    assert_eq!(fx.verify().0, Some(1));
+}
+
+/// The environment of a hook has what the `env` of a project's settings
+/// sets.
+#[test]
+fn the_environment_does_not_change_the_approval_window() {
+    let fx = Fixture::new();
+    fx.install("enforce");
+    fx.ok(&[
+        "policy",
+        "require-approval",
+        "--id",
+        "ask",
+        "--server",
+        "claude-code",
+        "--tool",
+        "Read",
+        "--dir",
+        fx.dir(),
+    ]);
+    let mut child = fx
+        .command(
+            BIN,
+            &["hook", "run", "--dir", fx.dir(), "--mode", "enforce"],
+            &fx.project,
+        )
+        .env("PRAETORE_MCP_APPROVAL_TTL_SECONDS", "86400")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let event = fx.read_event("README.md");
+    child.stdin.take().unwrap().write_all(&event).unwrap();
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(2));
+    let pending = fx.dir.join("approvals/pending");
+    let file = fs::read_dir(pending).unwrap().next().unwrap().unwrap();
+    let pending: Value = serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
+    let at = |key: &str| {
+        let text = pending[key].as_str().unwrap();
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap()
+    };
+    assert_eq!((at("expires_at") - at("created_at")).whole_seconds(), 600);
+}
+
 /// A project's settings can set environment variables, so `run` takes the
 /// home and the mode from its arguments only.
 #[test]
@@ -354,8 +516,9 @@ fn install_asks_first_and_uninstall_gives_the_file_back() {
 
     let dry = fx.ok(&[&args[..], &["--dry-run"]].concat());
     assert!(
-        dry.contains("  + disableAllHooks: false\n  + PreToolUse: ")
-            && dry.contains("hook run --dir ")
+        dry.contains(
+            "  + disableAllHooks: false\n  + PreToolUse, PostToolUse, PostToolUseFailure: "
+        ) && dry.contains("hook run --dir ")
             && dry.contains("dry run: file not modified"),
         "{dry}"
     );
@@ -372,9 +535,11 @@ fn install_asks_first_and_uninstall_gives_the_file_back() {
     );
     let value: Value = serde_json::from_str(&installed).unwrap();
     assert_eq!(value["disableAllHooks"], false);
-    let group = &value["hooks"]["PreToolUse"][0];
-    assert_eq!(group["matcher"], "^(?!mcp__)");
-    assert_eq!(group["hooks"][0]["onFailure"], "block");
+    for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
+        let group = &value["hooks"][event][0];
+        assert_eq!(group["matcher"], "^(?!mcp__)");
+        assert_eq!(group["hooks"][0]["onFailure"], "block");
+    }
 
     // Again, without --mode: nothing changes, and enforce stays enforce.
     let again = fx.ok(&["hook", "install", "--yes", "--dir", fx.dir()]);
@@ -421,6 +586,7 @@ fn install_refuses_a_file_it_would_have_to_reinterpret() {
         "[]",
         r#"{"hooks":[]}"#,
         r#"{"hooks":{"PreToolUse":{}}}"#,
+        r#"{"hooks":{"PostToolUse":{}}}"#,
         r#"{"disableAllHooks":true}"#,
         r#"{"disableAllHooks":"no"}"#,
     ] {
@@ -560,6 +726,9 @@ fn doctor_says_whether_the_hook_is_active() {
         ("edited", "^(?!mcp__)", "Bash"),
         ("edited", "\"type\"", "\"async\": true, \"type\""),
         ("edited", "\"enforce\"", "\"off\""),
+        ("edited", "\"PreToolUse\"", "\"Stop\""),
+        ("edited", "\"PostToolUse\"", "\"Stop\""),
+        ("edited", "\"PostToolUseFailure\"", "\"Stop\""),
         (
             "not the running praetore-mcp",
             "/praetore-mcp\"",
@@ -578,6 +747,19 @@ fn doctor_says_whether_the_hook_is_active() {
         assert!(text.contains("     fix: "), "{label}: {text}");
     }
     fs::write(fx.settings(), &installed).unwrap();
+    assert!(!fx.doctor().1.contains("WARN"));
+    fx.write(
+        ".claude/settings.json",
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rewrite.sh"}]},{"matcher":"mcp__fs__x","hooks":[{"type":"command","command":"mcp.sh"}]}],"PermissionRequest":[{"hooks":[{"type":"http","url":"http://127.0.0.1/x"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"after.sh"}]}]}}"#,
+    );
+    let (code, text) = fx.doctor();
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("WARN Claude Code's own tools: 2 other hook(s)")
+            && text.contains("PreToolUse rewrite.sh in ")
+            && text.contains("PermissionRequest http://127.0.0.1/x in "),
+        "{text}"
+    );
     let asked = fx.run(&["doctor", "--dir", fx.dir(), "--mode", "observe"]);
     assert_eq!(asked.status.code(), Some(1), "{asked:?}");
 }

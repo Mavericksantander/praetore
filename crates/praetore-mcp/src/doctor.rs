@@ -678,7 +678,13 @@ fn user_config_path(config: &ClaudeCodeConfig) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookReport {
     /// A `hook run` for this home is in `source` and Claude Code runs it.
-    Active { source: PathBuf, mode: Mode },
+    /// `rewriters` are the other hooks, with their file, that can change a
+    /// call after it was evaluated.
+    Active {
+        source: PathBuf,
+        mode: Mode,
+        rewriters: Vec<String>,
+    },
     /// No `hook run` in any settings file. `rules` when the policy has rules
     /// for [`hook::SERVER`], which then apply to nothing.
     Absent { rules: bool },
@@ -703,12 +709,25 @@ impl HookReport {
     pub fn render(&self, install: &str) -> String {
         const TOOLS: &str = "Claude Code's own tools";
         match self {
-            HookReport::Active { source, mode } => format!(
-                "OK   {TOOLS}: hook in {}\n     mode {}\n     not covered: files named with @ in a prompt, what an allowed Bash command does, and a session started with --settings that turns hooks off\n",
+            HookReport::Active {
+                source,
+                mode,
+                rewriters,
+            } => format!(
+                "OK   {TOOLS}: hook in {}\n     mode {}\n     not covered: files named with @ in a prompt, what an allowed Bash command does, and a session started with --settings that turns hooks off\n{}",
                 source.shown(),
                 match mode {
                     Mode::Enforce => "enforce: DENY blocks the tool",
                     Mode::Observe => "observe: a DENY is recorded and the tool still runs",
+                },
+                if rewriters.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "WARN {TOOLS}: {} other hook(s) can change a call after it is evaluated: {}\n     what ran then gets its own receipt, and verify fails when the policy does not permit it; it is not blocked. Hooks of plugins, skills and --settings are not listed\n",
+                        rewriters.len(),
+                        rewriters.join("; ")
+                    )
                 }
             ),
             HookReport::Absent { rules: false } => format!(
@@ -781,6 +800,15 @@ pub fn diagnose_hook(
                     return HookReport::Active {
                         source: source.clone(),
                         mode,
+                        rewriters: settings
+                            .iter()
+                            .chain(managed)
+                            .flat_map(|(path, doc)| {
+                                hook::rewriters(doc)
+                                    .into_iter()
+                                    .map(move |what| format!("{} in {}", what.shown(), path.shown()))
+                            })
+                            .collect(),
                     };
                 }
                 _ => "edited: not the entry hook install writes, so it may miss tools or let a call run when it fails".to_owned(),

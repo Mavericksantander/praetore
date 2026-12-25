@@ -313,7 +313,7 @@ one the session reports name: `praetore-mcp 0.3.6` for a release build,
 | 0 | Success, including `--help` and `--version`. |
 | 1 | The command ran and found a problem: `verify` found a failed receipt, `policy check` found an invalid policy or engine, `doctor` found a governed server whose winning Claude Code definition is not a wrap for this home and mode (or has no definition) or a hook that does not govern, or `install`/`uninstall` could not read, parse or write a config, or the change was not confirmed (including when stdin is not a terminal and `--yes` was omitted). |
 | 2 | Usage error, or the command could not run (the reason is on stderr). |
-| `hook run` | 0 lets the tool call go on, 2 blocks it, whatever the reason. |
+| `hook run` | 0 lets the tool call go on, 2 blocks it, whatever the reason. After the tool, 2 tells Claude that what ran is not permitted or could not be recorded. |
 | `wrap` | The MCP server's own exit code; 127 if the server cannot be started; 1 if it was killed by a signal. |
 
 These codes are checked by `crates/praetore-mcp/tests/cli.rs` and, for
@@ -405,8 +405,8 @@ praetore-mcp policy allow --id read-src --server claude-code --tool Read --arg-p
 praetore-mcp policy deny --id keep-settings --server claude-code --tool Write --arg-path-prefix "file_path=$PWD/.claude"
 ```
 
-In releases after 0.3.8. `hook install` adds a `PreToolUse` hook, so that Claude Code starts
-`praetore-mcp hook run` before each of its own tools (`Read`, `Write`,
+In releases after 0.3.8. `hook install` adds a hook, so that Claude Code
+starts `praetore-mcp hook run` before each of its own tools (`Read`, `Write`,
 `Edit`, `Bash`, `Agent`, `WebFetch` and any other). The call is evaluated
 as that tool of the server `claude-code`, with the same policy, keys,
 journal, approvals and `verify` as an MCP `tools/call`. MCP tools are not
@@ -426,6 +426,18 @@ sent to the hook: `wrap` governs those.
 * If the hook cannot start, is killed or times out, `onFailure: "block"`
   closes the call. **Claude Code before 2.1.295 ignores that field and lets
   the call run.**
+* **Another hook can change a call after this one evaluated it**
+  (`updatedInput`), and Claude Code runs the changed call. `hook run` also
+  runs after each tool (`PostToolUse`, `PostToolUseFailure`) and compares.
+  When what ran is not what was evaluated, it evaluates what ran and leaves
+  a second receipt (`ran: arguments changed` in `receipts`). In enforce,
+  when the policy does not permit what ran, `verify` fails and Claude is
+  told; otherwise `verify` warns. This detects the change and does not
+  prevent it. `doctor` lists the other hooks that could do it. The person's
+  answers to `AskUserQuestion` are such a change too.
+* **Receipts keep the arguments**, up to 8 KiB, in plain text in `DIR`: the
+  content of a `Write`, the text of an `Edit`, a `Bash` command, with any
+  password in them. Over 8 KiB only their digest is kept.
 * `hook install` again without `--mode` keeps the installed mode.
   `hook uninstall` removes what it added.
 
@@ -543,6 +555,8 @@ summary: 2 server(s): 1 governed, 1 not governed, 0 not defined, 1 warning(s)
 OK   Claude Code's own tools: hook in /Users/me/repo/.claude/settings.local.json
      mode enforce: DENY blocks the tool
      not covered: files named with @ in a prompt, what an allowed Bash command does, and a session started with --settings that turns hooks off
+WARN Claude Code's own tools: 1 other hook(s) can change a call after it is evaluated: PreToolUse ./rewrite.sh in /Users/me/repo/.claude/settings.json
+     what ran then gets its own receipt, and verify fails when the policy does not permit it; it is not blocked. Hooks of plugins, skills and --settings are not listed
 ```
 
 The last lines are about the [hook](#claude-codes-own-tools). Without one
@@ -1202,8 +1216,9 @@ What is signed, with the approver key from `init`:
 
 Default expiry is 10 minutes from the hold. Set `approval_ttl_seconds`
 (an integer from 1 to 86400) in `DIR/config.toml` for the home, or
-`PRAETORE_MCP_APPROVAL_TTL_SECONDS` for one process; the environment
+`PRAETORE_MCP_APPROVAL_TTL_SECONDS` for one `wrap`; the environment
 variable wins, then the config, then the older `DIR/approvals/ttl-seconds`.
+`hook run` does not read the variable: the settings of a project can set it.
 An MCP client may start `wrap` with a filtered environment, so prefer the
 config line there. Every source that is set is checked: a bad value in
 any of them stops `wrap` at startup (exit 2) and names the source, even
@@ -1350,6 +1365,14 @@ missing head a failure (exit 1).
     `Edit` or `Bash`. A session moved to another project with `/cd` uses
     that project's hooks.
   * A `Read` allowed with no path condition can read the keys in `DIR`.
+  * A call that another hook changed is found after it ran, not blocked. If
+    the hook after the tool does not run (killed, timed out, session ended),
+    Claude Code tells Claude at most, there is no receipt of the change, and
+    `verify` does not see it.
+  * `doctor` does not check the version of Claude Code. It reads files: the
+    `claude` on `PATH` may not be the one that runs the project (Claude
+    Desktop brings its own), and Claude Code documents no variable that
+    tells a hook its version.
   * `arguments` over 8 KiB are recorded as a digest, and no ALLOW rule with
     an argument condition matches them: a large `Write` is denied in
     enforce even under an allowed path.

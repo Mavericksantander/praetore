@@ -38,7 +38,7 @@ const I18N = {
     m_visual: "Visual", m_list: "Lista", m_diagram: "Diagrama",
     h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verified: "Recibos verificados", h_recent: "Últimas decisiones",
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendientes", h_pending_sub: "aviso sin firma",
-    h_deny_sub: (n) => `+ ${n} denegadas en observe, no bloqueadas`,
+    h_deny_sub: (n) => `+ ${n} denegadas, no bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "verify no pudo correr",
     h_verify_unanchored: (n) => `UNANCHORED · ${n} recibos verificados, faltan heads: no es OK`,
     h_mode_mixed: (e, o) => `enforce y observe (${e} enforce, ${o} observe)`,
@@ -160,6 +160,7 @@ const I18N = {
     sig_title: "Las tres firmas del recibo",
     sig_agent: "Agente (intent)", sig_attester: "Attester", sig_authority: "Autoridad",
     other_checks: "Otras comprobaciones de verify",
+    chk_execution: "Lo que se ejecutó estaba permitido",
     chk_shape: "Forma HighAssurance (v2)", chk_authority_subject: "La autoridad nombra al agente",
     chk_audience: "Audiencia praetore-mcp", chk_mode: "praetore.mode válido",
     chain: "Encadenado", order_ok: "seq/prev siguen a la entrada anterior", unchained: "Entrada sin encadenar (versión anterior)",
@@ -213,7 +214,7 @@ const I18N = {
     m_visual: "Visual", m_list: "List", m_diagram: "Diagram",
     h_agent: "Agent", h_server: "Server", h_mode: "Mode", h_verified: "Receipts verified", h_recent: "Latest decisions",
     h_allow: "Allowed", h_deny: "Blocked", h_pending: "Pending", h_pending_sub: "notice not signed",
-    h_deny_sub: (n) => `+ ${n} denied in observe, not blocked`,
+    h_deny_sub: (n) => `+ ${n} denied, not blocked`,
     h_verify_ok: (n) => `OK · ${n} receipts verified`, h_verify_err: "verify could not run",
     h_verify_unanchored: (n) => `UNANCHORED · ${n} receipts verified, heads missing: not OK`,
     h_mode_mixed: (e, o) => `enforce and observe (${e} enforce, ${o} observe)`,
@@ -335,6 +336,7 @@ const I18N = {
     sig_title: "The receipt's three signatures",
     sig_agent: "Agent (intent)", sig_attester: "Attester", sig_authority: "Authority",
     other_checks: "Other verify checks",
+    chk_execution: "What ran was permitted",
     chk_shape: "HighAssurance (v2) shape", chk_authority_subject: "Authority names the agent",
     chk_audience: "praetore-mcp audience", chk_mode: "Valid praetore.mode",
     chain: "Chain", order_ok: "seq/prev follow the previous entry", unchained: "Unchained entry (earlier version)",
@@ -388,7 +390,7 @@ const I18N = {
     m_visual: "Visual", m_list: "Lista", m_diagram: "Diagrama",
     h_agent: "Agente", h_server: "Servidor", h_mode: "Modo", h_verified: "Recibos verificados", h_recent: "Últimas decisões",
     h_allow: "Permitidas", h_deny: "Bloqueadas", h_pending: "Pendentes", h_pending_sub: "aviso sem assinatura",
-    h_deny_sub: (n) => `+ ${n} negadas em observe, não bloqueadas`,
+    h_deny_sub: (n) => `+ ${n} negadas, não bloqueadas`,
     h_verify_ok: (n) => `OK · ${n} recibos verificados`, h_verify_err: "o verify não pôde rodar",
     h_verify_unanchored: (n) => `UNANCHORED · ${n} recibos verificados, faltam heads: não é OK`,
     h_mode_mixed: (e, o) => `enforce e observe (${e} enforce, ${o} observe)`,
@@ -510,6 +512,7 @@ const I18N = {
     sig_title: "As três assinaturas do recibo",
     sig_agent: "Agente (intent)", sig_attester: "Attester", sig_authority: "Autoridade",
     other_checks: "Outras verificações do verify",
+    chk_execution: "O que foi executado era permitido",
     chk_shape: "Forma HighAssurance (v2)", chk_authority_subject: "A autoridade nomeia o agente",
     chk_audience: "Audiência praetore-mcp", chk_mode: "praetore.mode válido",
     chain: "Encadeamento", order_ok: "seq/prev seguem a entrada anterior", unchained: "Entrada não encadeada (versão anterior)",
@@ -1008,7 +1011,7 @@ function whenText(r) {
   return `${localText(r.decided_at)} · ${utcText(r.decided_at)}`;
 }
 
-// What breaks the chain at a receipt, as verify reported it.
+// Why verify fails a receipt, as it reported it.
 function breakReason(r) {
   if (r.parse_error) return `${t("c_unreadable")}: ${r.parse_error}`;
   if (r.order) return r.order;
@@ -1018,6 +1021,13 @@ function breakReason(r) {
   }
   for (const check of Object.values(r.checks || {})) if (check.error) return check.error;
   return r.verified ? null : t("st_fail");
+}
+
+// The same, except for what ran (receipts::check_ran): that receipt is
+// intact and so is the chain.
+function chainCut(r) {
+  const reason = breakReason(r);
+  return reason !== null && reason === r.checks?.execution?.error ? null : reason;
 }
 
 // Whether a receipt is a held call that can still be decided, as the
@@ -1297,7 +1307,7 @@ function drawHud(now) {
         let text = r.decision === "DENY" ? wallText(r) : row.pending ? t("l_pending") : (approvalLabel(r.approval) || { text: wallText(r) }).text;
         // First, so that clipping the line never cuts it. Not on a DENY
         // observe did apply (a call the policy does not classify).
-        if (r.decision === "DENY" ? r.deny_effect === "not_applied" : observe) text = `${t("l_observe")} · ${text}`;
+        if (observe && r.deny_effect !== "blocked") text = `${t("l_observe")} · ${text}`;
         ctx.fillText(clipText(ctx, text, room), wallX - 12, mid - 6);
       }
     }
@@ -1481,7 +1491,7 @@ function drawChain() {
     // The link down to the next (older) entry.
     if (next) {
       const y2 = y + CHAIN_ROW;
-      const cut = entry.kind === "receipt" ? breakReason(entry.r) : null;
+      const cut = entry.kind === "receipt" ? chainCut(entry.r) : null;
       const consecutive = entry.kind === "receipt" && next.kind === "receipt" && entry.r.seq !== null && next.r.seq !== null &&
         entry.r.seq === next.r.seq + 1;
       if (cut) {
@@ -1599,7 +1609,7 @@ function drawChain() {
     if (cut) {
       ctx.font = `10px ${c.mono}`;
       ctx.fillStyle = c.wall;
-      ctx.fillText(clipText(ctx, `${t("c_cut")}: ${cut}`, (right - textX) * 0.5), right, y + 22);
+      ctx.fillText(clipText(ctx, `${t(chainCut(r) ? "c_cut" : "l_unverified")}: ${cut}`, (right - textX) * 0.5), right, y + 22);
     }
   }
 }
@@ -2091,7 +2101,7 @@ function drawerSignatures(body, r) {
   body.append(el("h3", {}, t("other_checks")));
   const table = el("table", { class: "mini" });
   const tbody = el("tbody", {});
-  for (const name of ["shape", "authority_subject", "audience", "mode"]) {
+  for (const name of ["shape", "authority_subject", "audience", "mode", "execution"]) {
     const check = r.checks[name] || { status: "not_run", error: null };
     const cls = check.status === "ok" ? "ok" : check.status === "fail" ? "bad" : "neutral";
     tbody.append(el("tr", {}, el("td", {}, t(`chk_${name}`)),

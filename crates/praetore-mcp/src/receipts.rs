@@ -5,7 +5,7 @@
 use crate::journal::{self, Chain, ChainLine, Position};
 use crate::shown::Show;
 use crate::{
-    gate::{self, DenyEffect, MODE_CONTEXT_KEY, Mode},
+    gate::{self, DenyEffect, MODE_CONTEXT_KEY, Mode, Stage, ToolUse},
     store::{self, AUDIENCE, Home},
 };
 use praetore_core::{DecisionOutcome, Evidence, TrustedAuthorityIssuer, VerifiedPublicKey};
@@ -54,11 +54,67 @@ pub fn deny_effect(evidence: &Evidence) -> Option<DenyEffect> {
     if evidence.decision.outcome != DecisionOutcome::Deny {
         return None;
     }
+    if ran_instead(evidence) {
+        return Some(DenyEffect::NotApplied);
+    }
     let unclassified = gate::is_unclassified(evidence);
     match mode_of(evidence).and_then(Mode::parse) {
         Some(mode) => Some(DenyEffect::of(mode, unclassified)),
         None => unclassified.then_some(DenyEffect::Blocked),
     }
+}
+
+/// A receipt of a call that had already run when it was evaluated.
+fn ran_instead(evidence: &Evidence) -> bool {
+    matches!(ToolUse::of(evidence), Ok(Some(tool_use)) if tool_use.stage != Stage::Asked)
+}
+
+/// A call that ran with arguments no receipt had evaluated must be one the
+/// policy lets run: ALLOW, or any decision in observe. `hook run` and
+/// `verify` both ask here.
+pub fn check_ran(evidence: &Evidence) -> Result<(), String> {
+    let Some(ToolUse {
+        stage: Stage::Ran { instead_of },
+        ..
+    }) = ToolUse::of(evidence)?
+    else {
+        return Ok(());
+    };
+    let outcome = evidence.decision.outcome;
+    let applied = mode_of(evidence) != Some(Mode::Observe.as_str());
+    if outcome == DecisionOutcome::Allow || (!applied && !gate::is_unclassified(evidence)) {
+        return Ok(());
+    }
+    Err(format!(
+        "the tool ran with arguments the policy does not permit ({}): they {}",
+        decision_label(outcome),
+        instead_of.map_or("were never evaluated before it ran".to_owned(), |id| {
+            format!("were changed after receipt {id} evaluated the call")
+        })
+    ))
+}
+
+/// The receipt id and arguments digest of the last evaluation of the tool
+/// call `id` before it ran. Reads the journal from its end.
+pub fn asked(home: &Home, id: &str) -> Result<Option<(String, String)>, String> {
+    let quoted = serde_json::to_string(id).map_err(|e| e.to_string())?;
+    for file in journal::journal_files(&home.receipts_dir())?.iter().rev() {
+        let text =
+            fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.shown()))?;
+        for line in text.lines().rev().filter(|line| line.contains(&quoted)) {
+            let evidence = journal::parse_line(line)?.evidence;
+            if let Some(tool_use) = ToolUse::of(&evidence)?
+                && tool_use.id == id
+                && tool_use.stage == Stage::Asked
+            {
+                return Ok(Some((
+                    evidence.evidence_id.to_string(),
+                    tool_use.arguments_sha256,
+                )));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub fn decision_label(outcome: DecisionOutcome) -> &'static str {
@@ -129,7 +185,9 @@ pub fn render_table(
                     .get(&evidence.evidence_id.to_string())
                     .cloned()
                     .unwrap_or_else(|| {
-                        if outcome == DecisionOutcome::RequireApproval && mode == "observe" {
+                        if ran_instead(&evidence) {
+                            "ran: arguments changed".into()
+                        } else if outcome == DecisionOutcome::RequireApproval && mode == "observe" {
                             "enforce would ask".into()
                         } else if outcome == DecisionOutcome::RequireApproval {
                             "held".into()
@@ -367,11 +425,13 @@ pub struct ReceiptChecks {
     pub audience: Check,
     /// `praetore.mode` is observe or enforce.
     pub mode: Check,
+    /// [`check_ran`].
+    pub execution: Check,
 }
 
 impl ReceiptChecks {
     /// `(name, result)` in the order `verify` runs them.
-    pub fn named(&self) -> [(&'static str, &Check); 7] {
+    pub fn named(&self) -> [(&'static str, &Check); 8] {
         [
             ("shape", &self.shape),
             ("attester_signature", &self.attester_signature),
@@ -380,6 +440,7 @@ impl ReceiptChecks {
             ("authority_signature", &self.authority_signature),
             ("audience", &self.audience),
             ("mode", &self.mode),
+            ("execution", &self.execution),
         ]
     }
 
@@ -407,6 +468,7 @@ pub fn check_evidence(
             authority_signature: Check::NotRun,
             audience: Check::NotRun,
             mode: Check::NotRun,
+            execution: Check::NotRun,
         };
     }
     let attester_signature = Check::from_result(
@@ -445,6 +507,7 @@ pub fn check_evidence(
         authority_signature,
         audience,
         mode,
+        execution: Check::from_result(check_ran(evidence)),
     }
 }
 
@@ -600,6 +663,7 @@ pub fn verify_journal_with(
     };
     let chain = Chain::rebuild(&entries, rebuild_head);
     let mut parsed_evidence = Vec::new();
+    let mut changed = 0usize;
     for ((line, entry), order) in lines.into_iter().zip(&parsed).zip(&chain.problems) {
         report.total += 1;
         let at = format!("{}:{}", line.file.shown(), line.line_number);
@@ -626,6 +690,7 @@ pub fn verify_journal_with(
         match checks.first_failure() {
             None if order.is_none() => {
                 report.ok += 1;
+                changed += usize::from(ran_instead(&entry.evidence));
                 verdict.verified = true;
                 *report
                     .by_mode
@@ -701,6 +766,11 @@ pub fn verify_journal_with(
         Err(error) => report.failures.push(format!(
             "FAIL journal: wrap cannot append the next receipt ({error}); every call is refused, in both modes, until the journal is repaired"
         )),
+    }
+    if changed > 0 {
+        report.warnings.push(format!(
+            "WARNING {changed} tool call(s) of Claude Code ran with arguments changed after the hook evaluated them; the policy lets what ran run, and each has its own receipt (`receipts` marks them)"
+        ));
     }
     let approvals = crate::approvals::verify(home, &parsed_evidence)?;
     report.failures.extend(approvals.failures);
