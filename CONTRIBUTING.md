@@ -176,6 +176,10 @@ key instead of keyless signing, run on every PR. Before pushing a release tag:
 4. Check the GitHub Release that CI created: verify the `SHA256SUMS`
    signature and checksums as below, and attach the corresponding SBOM from
    the workflow artifacts.
+5. Put the new version, commit and `SHA256SUMS` in `README.md` and
+   `docs/install-prebuilt.md`. `scripts/check-install-docs.py --published`
+   compares them with the release, and CI refuses the next version bump
+   until it is done.
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \

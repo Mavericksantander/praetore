@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Changed
+
+- **The install guides pin v0.3.8, in two pages instead of five.** Only
+  `README.md` (the prompt for an assistant) and `docs/install-prebuilt.md`
+  hold the version, commit and digests; the others link to them.
+  `scripts/check-install-docs.py` fails CI when the two differ, when another
+  guide pins a release, when they are not what GitHub published, or when the
+  next version is prepared with guides that skipped a release. The prompt
+  also covers Claude Code.
+
+### Fixed
+
+- **README: `verify` does not read a v0.3.3 journal.** It said that those
+  lines verify as unchained; they fail, as `verify --help` says.
+
 ## 0.3.8 - 2026-12-24
 
 ### Added
