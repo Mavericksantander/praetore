@@ -47,27 +47,9 @@ compromised release (for that, check the
 that `curl` writes has no quarantine attribute, so macOS runs it without the
 `xattr` step below.
 
-By hand: to install `praetore-mcp` v0.3.6 without Rust and without cloning the
-repository, download one archive and `SHA256SUMS` from the published
-[v0.3.6 release](https://github.com/Mavericksantander/praetore/releases/tag/v0.3.6)
-(commit `27ceddbbd295162ca351ea5dfa47fe8bb37315a3`, not a build of the
-current `main` branch):
-
-- macOS Apple silicon: `praetore-mcp-v0.3.6-aarch64-apple-darwin.tar.gz`
-- macOS Intel: `praetore-mcp-v0.3.6-x86_64-apple-darwin.tar.gz`
-- Linux x86_64: `praetore-mcp-v0.3.6-x86_64-unknown-linux-gnu.tar.gz`
-
-v0.3.6 has no Windows binary and no Linux ARM binary, and there is no brew
-installer. Check the archive before you unpack it
-(`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS,
-`sha256sum -c SHA256SUMS --ignore-missing` on Linux). The published digests
-are in [Install from the v0.3.6 release](../../docs/install-prebuilt.md).
-If `SHA256SUMS` does not match that list, stop. Unpack with `tar -xzf`,
-then move `praetore-mcp` to a directory on your `PATH` that you will keep,
-for example `~/.local/bin`, before you run `install`. `install` records
-the absolute path of the binary that is running. Moving or replacing that
-file later leaves the client config pointing at the old path. Run
-`install` again after you move it.
+To do each step by hand, against digests written in this repository, see
+[Install a prebuilt binary by hand](../../docs/install-prebuilt.md). There is
+no Windows binary, no Linux ARM binary and no brew installer.
 
 The commands below are the from-source path. `praetore-mcp` is not published
 on crates.io. The workspace declares `rust-version = "1.88"` (checked with
@@ -110,23 +92,9 @@ as the `release-assets-<tag>` artifact.
 
 For a `v*` tag, CI also signs `SHA256SUMS` with Sigstore keyless signing
 (`SHA256SUMS.sigstore.json`) and publishes the archives, `SHA256SUMS` and
-the signature as a GitHub Release. The v0.3.6 files are on
-[the v0.3.6 release](https://github.com/Mavericksantander/praetore/releases/tag/v0.3.6)
-(commit `27ceddbbd295162ca351ea5dfa47fe8bb37315a3`). That release has no
-Windows binary and no Linux ARM binary.
-
-The install check is the digest. Download `SHA256SUMS` and the one archive
-for this machine, then run the `shasum` or `sha256sum` command below. The
-published digests are listed in
-[Install from the v0.3.6 release](../../docs/install-prebuilt.md). If the
-file does not match, stop.
-
-Checking the Sigstore signature is optional for that install. It needs
-`cosign`. For v0.3.6, pass
-`--certificate-github-workflow-sha 27ceddbbd295162ca351ea5dfa47fe8bb37315a3`
-instead of `git rev-parse`, which needs a clone. The command and what the
-signature does prove are in
-[`docs/operations.md`](../../docs/operations.md#release-artifact-integrity).
+the signature as a GitHub Release. The digests of one release, the commit it
+was built from and the optional signature check are in
+[Install a prebuilt binary by hand](../../docs/install-prebuilt.md).
 
 Builds from other runs are workflow artifacts, and downloading them needs a
 GitHub login. Check those against the `.sha256` next to the artifact. The

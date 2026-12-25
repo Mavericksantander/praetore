@@ -32,6 +32,10 @@ jobs:
         run: |
           scripts/test-check-release-placeholders.sh
           scripts/check-release-placeholders.sh
+      - name: The install guides pin one current release
+        run: |
+          python3 -I scripts/test-check-install-docs.py
+          python3 -I scripts/check-install-docs.py
       - name: Install zsh so the print-cmd round-trip is not skipped
         run: sudo apt-get update && sudo apt-get install -y zsh
       - run: cargo test --workspace --locked
@@ -1294,3 +1298,13 @@ jobs:
             [[ "$status" -eq 0 ]] || exit "$status"
           fi
           "$HOME/.local/bin/praetore-mcp" --version
+      # What the guides tell people to compare a download with.
+      - name: The digests and commit in the install guides are the published ones
+        run: |
+          status=0
+          python3 -I scripts/check-install-docs.py --published || status=$?
+          if [[ "$status" -eq 3 ]]; then
+            echo "::warning title=Install guides inconclusive::the release could not be read (see the log); this does not block"
+            exit 0
+          fi
+          exit "$status"

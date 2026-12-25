@@ -79,7 +79,7 @@ curl -fsSL https://raw.githubusercontent.com/Mavericksantander/praetore/main/ins
 It checks the archive against the release's `SHA256SUMS` and writes one file,
 `~/.local/bin/praetore-mcp`. To do each step by hand against digests written
 in this repository, see
-[Install from the v0.3.6 release](docs/install-prebuilt.md).
+[Install a prebuilt binary by hand](docs/install-prebuilt.md).
 The commands in this Quickstart stay a from-source path.
 For `praetore-mcp` in front of an MCP server in Claude Code, from nothing to
 two verified receipts in six commands and no Rust, see
@@ -128,8 +128,8 @@ hash-linked evidence chain and tamper detection), run `make demo`; see
 ## Install with your AI coding agent
 
 This section is for a person who wants an assistant to install the published
-`praetore-mcp` v0.3.6 binary. The same steps are written out in
-[Install from the v0.3.6 release](docs/install-prebuilt.md). Copy the prompt
+`praetore-mcp` v0.3.8 binary. The same steps are written out in
+[Install a prebuilt binary by hand](docs/install-prebuilt.md). Copy the prompt
 below and paste it into the assistant. The assistant should explain every
 step and wait for an explicit yes before it changes anything on the computer.
 When no stdio server is configured, the prompt can add one test filesystem
@@ -140,8 +140,8 @@ approve the held call in your own terminal. The assistant does not run
 `approve`. Each of those waits for its own yes.
 
 The prebuilt binaries come from the published
-[v0.3.6 release](https://github.com/Mavericksantander/praetore/releases/tag/v0.3.6),
-built from commit `27ceddbbd295162ca351ea5dfa47fe8bb37315a3`. They are not a
+[v0.3.8 release](https://github.com/Mavericksantander/praetore/releases/tag/v0.3.8),
+built from commit `a059f85c27acc4f83fc64cf52c877ccb296b91bd`. They are not a
 build of the current `main` branch. This install does not use Rust and does
 not clone the repository. On macOS, verification is `praetore-mcp verify`
 only.
@@ -152,11 +152,11 @@ guarantees. It is not a network service; it runs on the person's computer.
 ### Prompt to copy
 
 ```text
-Install praetore-mcp (PRÆTORE) for me from the published v0.3.6 release,
+Install praetore-mcp (PRÆTORE) for me from the published v0.3.8 release,
 without cloning the repository and without installing Rust. The prebuilt
 binaries come from
-https://github.com/Mavericksantander/praetore/releases/tag/v0.3.6
-and were built from commit 27ceddbbd295162ca351ea5dfa47fe8bb37315a3.
+https://github.com/Mavericksantander/praetore/releases/tag/v0.3.8
+and were built from commit a059f85c27acc4f83fc64cf52c877ccb296b91bd.
 They are not a build of the current main branch. Follow these rules exactly.
 If docs/install-prebuilt.md is already on this machine, you may read it.
 Do not clone the repository to get it. The steps below are complete.
@@ -189,12 +189,12 @@ Ground rules
 - Do not install cosign, and do not verify the Sigstore signature, unless
   I ask. That check is optional. The required check is the SHA256 list in
   step 3. If I ask, pass
-  `--certificate-github-workflow-sha 27ceddbbd295162ca351ea5dfa47fe8bb37315a3`
+  `--certificate-github-workflow-sha a059f85c27acc4f83fc64cf52c877ccb296b91bd`
   literally. Do not clone the repository to run `git rev-parse`.
 - Only use commands and flags shown by `praetore-mcp --help` and
   `praetore-mcp <command> --help`. If something you need is not there,
   stop and tell me.
-- v0.3.6 has no Windows binary and no Linux ARM binary, and there is no
+- v0.3.8 has no Windows binary and no Linux ARM binary, and there is no
   brew installer. If this machine is not macOS (Apple silicon or Intel)
   or Linux x86_64, stop and tell me.
 - Never point a filesystem MCP server at my home directory or at a
@@ -203,23 +203,24 @@ Ground rules
 
 Steps
 1. Choose the one archive that matches this machine. Stop if none matches.
-     macOS Apple silicon: praetore-mcp-v0.3.6-aarch64-apple-darwin.tar.gz
-     macOS Intel:         praetore-mcp-v0.3.6-x86_64-apple-darwin.tar.gz
-     Linux x86_64:        praetore-mcp-v0.3.6-x86_64-unknown-linux-gnu.tar.gz
+     macOS Apple silicon: praetore-mcp-v0.3.8-aarch64-apple-darwin.tar.gz
+     macOS Intel:         praetore-mcp-v0.3.8-x86_64-apple-darwin.tar.gz
+     Linux x86_64:        praetore-mcp-v0.3.8-x86_64-unknown-linux-gnu.tar.gz
 2. In a directory under my home, download SHA256SUMS and that one archive
    from
-   https://github.com/Mavericksantander/praetore/releases/download/v0.3.6/
+   https://github.com/Mavericksantander/praetore/releases/download/v0.3.8/
    Do not download the other archives. Do not download praetore-verify.
 3. Check the archive against SHA256SUMS before you open it.
    On macOS:  shasum -a 256 -c SHA256SUMS --ignore-missing
    On Linux:  sha256sum -c SHA256SUMS --ignore-missing
    The published SHA256SUMS is:
-     93af3bf576a3158fd3087e23fccd3f118aeeb33578bd617f68a47b2e54f66fd2  praetore-mcp-v0.3.6-aarch64-apple-darwin.tar.gz
-     99ec7ae7a66cfb9069778a538f8573285eb3be0564769ffa55c5cab19505e368  praetore-mcp-v0.3.6-x86_64-apple-darwin.tar.gz
-     d03a7799ef173b767d4bac4da8435466c30d401142644c21b23345c3946d1a46  praetore-mcp-v0.3.6-x86_64-unknown-linux-gnu.tar.gz
-     45672489a2d23b42f06b65b1cfcbd271295f8573ad3f1098fe4378970b7490ff  praetore-verify
-   The praetore-verify line is there so you can recognize the file. Do not
-   download that binary. Show me the check output. If the archive line is
+     929570c0f29ed8cd5c650fa4a72f4126cc95647408e25874d7ad13110e36ace5  praetore-mcp-v0.3.8-aarch64-apple-darwin.tar.gz
+     0dcf13d2bc44ea210b6498ed60a634ef81f19f252f0f4ec8ef9d4af0eb944f84  praetore-mcp-v0.3.8-x86_64-apple-darwin.tar.gz
+     f2f45aa7af2439818c76df27f90cc5717dddbcb3e89d41e7593275605206e43b  praetore-mcp-v0.3.8-x86_64-unknown-linux-gnu.tar.gz
+     c00c299a4212ce9a85d9e79a336278be2857f57a8d9ca3ff2c183fcceb706d02  praetore-verify
+     07156b1b6d28294993443e68aed7bf3626de3166c974e416c4acbebfbc267c19  praetore-verify-v0.3.8-aarch64-apple-darwin.tar.gz
+   The praetore-verify lines are there so you can recognize the files. Do not
+   download those binaries. Show me the check output. If the archive line is
    not OK, or if SHA256SUMS does not match this list, stop. Do not clear a
    quarantine attribute and do not copy the binary.
 4. Unpack the archive. It contains a directory of the same name, with
@@ -239,12 +240,13 @@ Steps
    ~/.local/bin, run `xattr -d com.apple.quarantine praetore-mcp` again.
    If ~/.local/bin is not on PATH, add it for my user shell only. Show me
    `command -v praetore-mcp` and `praetore-mcp --version`. The version line
-   must be `praetore-mcp 0.3.6`, and the command must be
+   must be `praetore-mcp 0.3.8`, and the command must be
    ~/.local/bin/praetore-mcp. If either check fails, stop.
 7. Run `praetore-mcp init`. Show me the files it created and explain them.
    Do not print private keys.
 8. Find my MCP client. `praetore-mcp install` supports
-   `--client claude-desktop`, `--client cursor` and `--client vscode`.
+   `--client claude-desktop`, `--client cursor`, `--client vscode` and
+   `--client claude-code`.
    If my client is not one of these, stop and tell me. Config files it
    reads, when that file already exists:
      claude-desktop on macOS: ~/Library/Application Support/Claude/claude_desktop_config.json
@@ -255,6 +257,7 @@ Steps
      vscode on Linux: $XDG_CONFIG_HOME/Code/User/mcp.json when XDG_CONFIG_HOME
        is set, otherwise ~/.config/Code/User/mcp.json
        (and .vscode/mcp.json in the current directory)
+     claude-code: ~/.claude.json (and .mcp.json in the current directory)
    Run `praetore-mcp install --client <client> --dry-run` from my home
    directory, so a project config is not picked up by accident.
    If that dry-run shows a `+` line for a stdio server, continue at
@@ -270,7 +273,7 @@ Steps
      and tell me Node is missing. Do not install Node.
    - Show me the exact JSON you will write, and wait for another yes
      before you write it.
-     Cursor and Claude Desktop, under "mcpServers":
+     Cursor, Claude Desktop and Claude Code, under "mcpServers":
        "filesystem": {"command": "<output of command -v npx>", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.3.0", "<absolute path of ~/praetore-test>"]}
      VS Code user mcp.json, under "servers", with "type": "stdio" on that
      entry.
@@ -387,8 +390,8 @@ Steps
 Before you approve any step, the assistant should explain these points in
 plain language:
 
-- **Where the binary comes from.** The published v0.3.6 release, built from
-  commit `27ceddbbd295162ca351ea5dfa47fe8bb37315a3`, checked against
+- **Where the binary comes from.** The published v0.3.8 release, built from
+  commit `a059f85c27acc4f83fc64cf52c877ccb296b91bd`, checked against
   `SHA256SUMS`. It is not a build of the current `main` branch.
 - **What it is.** `praetore-mcp` sits on this computer, between the client
   and its MCP servers, and records a signed receipt for each governed call.
@@ -410,13 +413,9 @@ plain language:
   empty. It does not mean a server was wrapped. On macOS, do not download
   or run the release's `praetore-verify` binary. It is a Linux ELF x86_64
   file. The Sigstore check of `SHA256SUMS` is optional and needs `cosign`.
-  For v0.3.6 the workflow commit is the literal value in the prompt. The
-  required check is the SHA256 list. The v0.3.3 `praetore-mcp verify` does
-  not read 0.3.4 receipts. A 0.3.4 journal line is
-  `{"seq","prev","evidence"}`. v0.3.3 reads each line as a bare evidence
-  document. This release's `praetore-mcp verify` still reads a v0.3.3
-  journal: those lines are unchained and may only come before the first
-  chained entry.
+  For v0.3.8 the workflow commit is the literal value in the prompt. The
+  required check is the SHA256 list. A receipt written by v0.3.3 or earlier
+  is outside the chain and fails `verify`.
 - **Confirmation without a terminal.** `install` and `uninstall` change a
   file only after `[y/N]` on a terminal, or when you pass `--yes` after you
   have accepted the dry-run. Without a terminal and without `--yes` they
@@ -452,7 +451,7 @@ plain language:
   config can remove the wrapper.
 - **macOS.** The binaries are not signed or notarized. After the checksum,
   the quarantine command is `xattr -d com.apple.quarantine praetore-mcp`.
-- **Platforms.** v0.3.6 has no Windows binary and no Linux ARM binary, and
+- **Platforms.** v0.3.8 has no Windows binary and no Linux ARM binary, and
   there is no brew installer.
 - **Where things live.** The program is `~/.local/bin/praetore-mcp`. Keys,
   policy and receipts are in `~/.praetore/mcp` (or `$PRAETORE_MCP_HOME`).
@@ -929,7 +928,7 @@ is not a production deployment or an external-agent integration.
 
 ## Documentation
 
-* [Install `praetore-mcp` from the v0.3.6 release (no Rust)](docs/install-prebuilt.md)
+* [Install a prebuilt `praetore-mcp` by hand (no Rust)](docs/install-prebuilt.md)
 * [Policy language and evaluation semantics](docs/policy-language.md)
 * [Crypto, canonical encoding, and mode semantics](docs/crypto-and-policy.md)
 * [Threat model and residual risks](docs/threat-model.md)

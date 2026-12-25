@@ -1,11 +1,16 @@
-# Install praetore-mcp from the published v0.3.6 release
+# Install praetore-mcp from the published v0.3.8 release
 
 This page installs the `praetore-mcp` binary from the published
-[v0.3.6 release](https://github.com/Mavericksantander/praetore/releases/tag/v0.3.6).
+[v0.3.8 release](https://github.com/Mavericksantander/praetore/releases/tag/v0.3.8).
 That release was built from commit
-`27ceddbbd295162ca351ea5dfa47fe8bb37315a3`. It is not a build of the
+`a059f85c27acc4f83fc64cf52c877ccb296b91bd`. It is not a build of the
 current `main` branch. You do not clone the repository, and you do not
 install Rust.
+
+This is the path by hand, against digests written in this repository. The
+short one is [`install.sh`](../crates/praetore-mcp/README.md#install), and
+for Claude Code the
+[quickstart](../crates/praetore-mcp/README.md#quickstart-claude-code-from-nothing-to-verified-receipts).
 
 `praetore-mcp` is a local stdio MCP proxy for AI-enabled systems. This
 is pre-release software, not independently audited, with no security
@@ -18,14 +23,14 @@ on macOS.
 
 ## Which archive
 
-Download one archive from the release. v0.3.6 has no Windows binary, no
+Download one archive from the release. v0.3.8 has no Windows binary, no
 Linux ARM binary, and no brew installer.
 
 | Machine | Archive |
 | --- | --- |
-| macOS Apple silicon | `praetore-mcp-v0.3.6-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `praetore-mcp-v0.3.6-x86_64-apple-darwin.tar.gz` |
-| Linux x86_64 | `praetore-mcp-v0.3.6-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS Apple silicon | `praetore-mcp-v0.3.8-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `praetore-mcp-v0.3.8-x86_64-apple-darwin.tar.gz` |
+| Linux x86_64 | `praetore-mcp-v0.3.8-x86_64-unknown-linux-gnu.tar.gz` |
 
 The Linux archive is the `x86_64-unknown-linux-gnu` build from that release.
 It was built on GitHub's `ubuntu-latest` runner and needs a glibc at least
@@ -41,18 +46,20 @@ you unpack it. These are the published digests. If the downloaded
 `SHA256SUMS` does not match this list, stop.
 
 ```text
-93af3bf576a3158fd3087e23fccd3f118aeeb33578bd617f68a47b2e54f66fd2  praetore-mcp-v0.3.6-aarch64-apple-darwin.tar.gz
-99ec7ae7a66cfb9069778a538f8573285eb3be0564769ffa55c5cab19505e368  praetore-mcp-v0.3.6-x86_64-apple-darwin.tar.gz
-d03a7799ef173b767d4bac4da8435466c30d401142644c21b23345c3946d1a46  praetore-mcp-v0.3.6-x86_64-unknown-linux-gnu.tar.gz
-45672489a2d23b42f06b65b1cfcbd271295f8573ad3f1098fe4378970b7490ff  praetore-verify
+929570c0f29ed8cd5c650fa4a72f4126cc95647408e25874d7ad13110e36ace5  praetore-mcp-v0.3.8-aarch64-apple-darwin.tar.gz
+0dcf13d2bc44ea210b6498ed60a634ef81f19f252f0f4ec8ef9d4af0eb944f84  praetore-mcp-v0.3.8-x86_64-apple-darwin.tar.gz
+f2f45aa7af2439818c76df27f90cc5717dddbcb3e89d41e7593275605206e43b  praetore-mcp-v0.3.8-x86_64-unknown-linux-gnu.tar.gz
+c00c299a4212ce9a85d9e79a336278be2857f57a8d9ca3ff2c183fcceb706d02  praetore-verify
+07156b1b6d28294993443e68aed7bf3626de3166c974e416c4acbebfbc267c19  praetore-verify-v0.3.8-aarch64-apple-darwin.tar.gz
 ```
 
-The `praetore-verify` line is part of the published file. This install does
-not use that binary. Do not download or run it on macOS.
+The two `praetore-verify` lines are part of the published file. This install
+does not use those binaries. The one with no platform in its name does not
+run on macOS.
 
 The release also includes `SHA256SUMS.sigstore.json`. Checking that
-signature is optional for this install. It needs `cosign`. For v0.3.6,
-pass `--certificate-github-workflow-sha 27ceddbbd295162ca351ea5dfa47fe8bb37315a3`
+signature is optional for this install. It needs `cosign`. For v0.3.8,
+pass `--certificate-github-workflow-sha a059f85c27acc4f83fc64cf52c877ccb296b91bd`
 so the check does not need a clone (`git rev-parse` does). What the
 signature proves is described in
 [Release artifact integrity](operations.md#release-artifact-integrity).
@@ -64,11 +71,11 @@ Replace the archive name in the example with the one for your machine.
 The example uses the Apple silicon archive. Do not use `sudo`.
 
 ```sh
-mkdir -p "$HOME/praetore-v0.3.6"
-cd "$HOME/praetore-v0.3.6"
-base=https://github.com/Mavericksantander/praetore/releases/download/v0.3.6
+mkdir -p "$HOME/praetore-v0.3.8"
+cd "$HOME/praetore-v0.3.8"
+base=https://github.com/Mavericksantander/praetore/releases/download/v0.3.8
 curl -fsSL -O "$base/SHA256SUMS"
-curl -fsSL -O "$base/praetore-mcp-v0.3.6-aarch64-apple-darwin.tar.gz"
+curl -fsSL -O "$base/praetore-mcp-v0.3.8-aarch64-apple-darwin.tar.gz"
 ```
 
 On macOS:
@@ -87,8 +94,8 @@ The line for your archive must say `OK`. If it does not, stop. Do not clear
 a quarantine attribute, and do not copy the binary.
 
 ```sh
-tar -xzf praetore-mcp-v0.3.6-aarch64-apple-darwin.tar.gz
-cd praetore-mcp-v0.3.6-aarch64-apple-darwin
+tar -xzf praetore-mcp-v0.3.8-aarch64-apple-darwin.tar.gz
+cd praetore-mcp-v0.3.8-aarch64-apple-darwin
 ```
 
 On macOS, after the checksum matches, clear the quarantine attribute on the
@@ -135,15 +142,15 @@ praetore-mcp --version
 ```
 
 `command -v` should print `$HOME/.local/bin/praetore-mcp`. The version line
-should be `praetore-mcp 0.3.6`. If either check fails, stop.
+should be `praetore-mcp 0.3.8`. If either check fails, stop.
 
 ```sh
 praetore-mcp init
 praetore-mcp install --client <client> --mode observe --dry-run
 ```
 
-`<client>` is `claude-desktop`, `cursor`, or `vscode`. Read the dry-run diff
-before you apply it. `install` and `uninstall` ask
+`<client>` is `claude-desktop`, `cursor`, `vscode`, or `claude-code`. Read
+the dry-run diff before you apply it. `install` and `uninstall` ask
 `Apply these changes to <file>? [y/N]` only when stdin is a terminal.
 Without a terminal they exit 1 and print
 `not modifying <file> without confirmation; re-run with --yes`, and they
@@ -320,7 +327,7 @@ install or upgrade Node.
 - This is pre-release software, not independently audited, with no security
   guarantees. It is not a network service; it runs on the person's computer.
 - macOS binaries are not signed or notarized.
-- v0.3.6 has no Windows binary, no Linux ARM binary, and no brew installer.
+- v0.3.8 has no Windows binary, no Linux ARM binary, and no brew installer.
 - Enforcement is still cooperative (someone who can edit the client config
   can remove the wrapper).
 - `praetore-mcp verify` checks this installation's receipt journal
