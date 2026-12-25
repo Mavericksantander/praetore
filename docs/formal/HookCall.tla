@@ -23,23 +23,32 @@
 (*                                                                         *)
 (*   after: waiting -> done (ran, checked) or dead (that hook did not run) *)
 (*                                                                         *)
-(* When what ran is not what was evaluated, the second hook evaluates it   *)
-(* and journals a receipt of its own. WhatRanIsOnRecord and                *)
-(* VerifyFailsOnAnUnpermittedRun hold once it is done. They say nothing    *)
-(* of after = "dead": the change is then not on record. The tests          *)
-(* a_denied_call_that_ran_instead_of_the_evaluated_one_fails_verify and    *)
-(* a_permitted_change_is_recorded_and_verify_warns are the two outcomes on *)
-(* the real binary.                                                        *)
+(* When no receipt covers what ran, the second hook evaluates it and       *)
+(* journals a receipt of its own. No receipt covers it when the arguments  *)
+(* changed, or when Claude Code ran a call it was told to block            *)
+(* (~honoured); the first two invariants assume it does not. When the      *)
+(* event cannot be read (Unread) the receipt says that, and verify fails.  *)
+(* The invariants about what ran hold once that hook is done. They say     *)
+(* nothing of after = "dead": there is then nothing on record. That covers *)
+(* an event that does not say which one it is, and a journal that takes no *)
+(* receipt.                                                                *)
+(*                                                                         *)
+(* On the real binary, crates/praetore-mcp/tests/hook.rs:                  *)
+(* a_denied_call_that_ran_instead_of_the_evaluated_one_fails_verify,       *)
+(* a_permitted_change_is_recorded_and_verify_warns,                        *)
+(* a_refused_call_that_ran_fails_verify and                                *)
+(* a_call_that_ran_and_cannot_be_read_fails_verify.                        *)
 (***************************************************************************)
 CONSTANT OnFailureBlocks
 
 VARIABLES phase, mode, outcome, receipt, exit, tool,
+          honoured,    \* Claude Code does not run a call after exit 2
           changed,     \* another hook changed the arguments
           after,       \* the hook after the tool
           ranOutcome   \* decision in the receipt of what ran, "none" without one
 
-asked == <<phase, mode, outcome, receipt, exit>>
-vars == <<phase, mode, outcome, receipt, exit, tool, changed, after, ranOutcome>>
+asked == <<phase, mode, outcome, receipt, exit, honoured>>
+vars == <<phase, mode, outcome, receipt, exit, honoured, tool, changed, after, ranOutcome>>
 
 Outcomes == {"allow", "deny", "hold", "approved"}
 
@@ -49,6 +58,7 @@ Init ==
     /\ outcome = "none"
     /\ receipt = FALSE
     /\ exit = "none"
+    /\ honoured \in BOOLEAN
     /\ tool = "waiting"
     /\ changed = FALSE
     /\ after = "waiting"
@@ -90,6 +100,7 @@ ClaudeCode ==
     /\ phase = "exited"
     /\ tool = "waiting"
     /\ tool' = IF exit = "0" \/ (exit = "dead" /\ ~OnFailureBlocks)
+                  \/ (exit = "2" /\ ~honoured)
                THEN "runs" ELSE "blocked"
     /\ UNCHANGED <<asked, changed, after, ranOutcome>>
 
@@ -98,12 +109,24 @@ Rewrite ==
     /\ changed' = TRUE
     /\ UNCHANGED <<asked, tool, after, ranOutcome>>
 
+\* What the hook after the tool finds in the journal: a receipt of these
+\* arguments that let the call run.
+Refused == receipt /\ ~Permitted
+Covered == receipt /\ Permitted /\ ~changed
+
 \* No approval covers arguments nobody was shown, so never "approved".
 CheckWhatRan ==
     /\ tool = "runs"
     /\ after = "waiting"
     /\ after' = "done"
-    /\ ranOutcome' \in IF changed THEN Outcomes \ {"approved"} ELSE {"none"}
+    /\ ranOutcome' \in IF Covered THEN {"none"} ELSE Outcomes \ {"approved"}
+    /\ UNCHANGED <<asked, tool, changed>>
+
+Unread ==
+    /\ tool = "runs"
+    /\ after = "waiting"
+    /\ after' = "done"
+    /\ ranOutcome' = "unread"
     /\ UNCHANGED <<asked, tool, changed>>
 
 CheckDies ==
@@ -112,10 +135,13 @@ CheckDies ==
     /\ after' = "dead"
     /\ UNCHANGED <<asked, tool, changed, ranOutcome>>
 
-VerifyFails == ranOutcome \in {"deny", "hold"} /\ mode = "enforce"
+VerifyFails ==
+    \/ ranOutcome = "unread"
+    \/ ranOutcome # "none" /\ Refused
+    \/ ranOutcome \in {"deny", "hold"} /\ mode = "enforce"
 
 Next == Evaluate \/ Record \/ Answer \/ Fail \/ Die \/ ClaudeCode
-        \/ Rewrite \/ CheckWhatRan \/ CheckDies
+        \/ Rewrite \/ CheckWhatRan \/ Unread \/ CheckDies
 
 Spec == Init /\ [][Next]_vars
 
@@ -125,18 +151,23 @@ TypeOK ==
     /\ receipt \in BOOLEAN
     /\ exit \in {"none", "0", "2", "dead"}
     /\ tool \in {"waiting", "runs", "blocked"}
+    /\ honoured \in BOOLEAN
     /\ changed \in BOOLEAN
     /\ after \in {"waiting", "done", "dead"}
-    /\ ranOutcome \in (Outcomes \ {"approved"}) \cup {"none"}
+    /\ ranOutcome \in (Outcomes \ {"approved"}) \cup {"none", "unread"}
 
-RunsOnlyWithReceipt == tool = "runs" => receipt
+RunsOnlyWithReceipt == (tool = "runs" /\ honoured) => receipt
 
-RunsOnlyWhenPermitted == tool = "runs" => Permitted
+RunsOnlyWhenPermitted == (tool = "runs" /\ honoured) => Permitted
 
-WhatRanIsOnRecord == after = "done" => (changed <=> ranOutcome # "none")
+WhatRanIsOnRecord == after = "done" => (Covered \/ ranOutcome # "none")
 
 VerifyFailsOnAnUnpermittedRun ==
     (after = "done" /\ changed /\ mode = "enforce" /\ ranOutcome # "allow")
         => VerifyFails
+
+VerifyFailsOnARefusedRun == (after = "done" /\ Refused) => VerifyFails
+
+VerifyFailsOnAnUnreadRun == ranOutcome = "unread" => VerifyFails
 
 =============================================================================

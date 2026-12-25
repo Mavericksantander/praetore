@@ -105,38 +105,60 @@ impl DenyEffect {
     }
 }
 
-/// The tool call of Claude Code a `hook run` receipt is about. Another hook
-/// can change the arguments after they were evaluated, so what was asked and
-/// what ran are told apart here (`docs/formal/HookCall.tla`).
+/// One tool call of Claude Code, as an event of `hook run` names it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolUse {
+pub struct ToolUseCall {
     pub id: String,
     /// Of all the arguments, also when the receipt holds only their digest.
     pub arguments_sha256: String,
-    pub stage: Stage,
 }
 
+/// What a `hook run` receipt says about the tool call it is about. Another
+/// hook can change the arguments after they were evaluated, so what was
+/// asked and what ran are told apart here (`docs/formal/HookCall.tla`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Stage {
+pub enum ToolUse {
     /// Evaluated before it ran: the decision was applied.
-    Asked,
-    /// It had already run, with arguments that no receipt had evaluated.
-    /// `instead_of` is the receipt of the same call as it was asked, if any.
-    Ran { instead_of: Option<String> },
+    Asked(ToolUseCall),
+    /// It had already run, and no receipt covers it.
+    Ran {
+        call: ToolUseCall,
+        uncovered: Uncovered,
+    },
+    /// It had already run, and the event that says with which arguments
+    /// could not be read. `id` when that much was.
+    Unread { id: Option<String> },
 }
 
-impl ToolUse {
-    pub fn asked(id: &str, arguments: &Value) -> Self {
+/// Why no receipt covers a call that ran. `asked` is the receipt of the same
+/// call before it ran.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Uncovered {
+    NeverAsked,
+    /// It ran with other arguments.
+    Changed {
+        asked: String,
+    },
+    /// That decision did not let it run.
+    Refused {
+        asked: String,
+    },
+}
+
+impl ToolUseCall {
+    pub fn new(id: &str, arguments: &Value) -> Self {
         let bytes = serde_json::to_vec(arguments).unwrap_or_default();
         Self {
             id: id.to_owned(),
             arguments_sha256: sha256_hex(&bytes),
-            stage: Stage::Asked,
         }
     }
+}
 
+impl ToolUse {
     /// The tool use a receipt signs; `None` for a receipt of `wrap`.
     pub fn of(evidence: &Evidence) -> Result<Option<Self>, String> {
         evidence
@@ -1224,7 +1246,16 @@ impl Gate {
     /// The receipt of a call that already ran: evaluated and journaled, and
     /// never held for approval or matched with one.
     pub fn record_ran(&self, server: &str, params: &Value) -> Result<Evidence, GateError> {
-        let evidence = self.evaluate_evidence(server, params)?;
+        self.recorded(self.evaluate_evidence(server, params)?)
+    }
+
+    /// The receipt of a call that ran and whose event could not be read: a
+    /// signed DENY that no rule decides.
+    pub fn record_unread(&self, server: &str, event: &UnparsedLine) -> Result<Evidence, GateError> {
+        self.recorded(self.unparsed_evidence(server, event)?)
+    }
+
+    fn recorded(&self, evidence: Evidence) -> Result<Evidence, GateError> {
         self.journal
             .record(&evidence)
             .map_err(|e| GateError::Failed(e.to_string()))?;

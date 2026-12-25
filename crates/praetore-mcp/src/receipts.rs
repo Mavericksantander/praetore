@@ -5,7 +5,10 @@
 use crate::journal::{self, Chain, ChainLine, Position};
 use crate::shown::Show;
 use crate::{
-    gate::{self, DenyEffect, MODE_CONTEXT_KEY, Mode, Stage, ToolUse},
+    gate::{
+        self, APPROVAL_CONTEXT_KEY, DenyEffect, MODE_CONTEXT_KEY, Mode, ToolUse, ToolUseCall,
+        Uncovered,
+    },
     store::{self, AUDIENCE, Home},
 };
 use praetore_core::{DecisionOutcome, Evidence, TrustedAuthorityIssuer, VerifiedPublicKey};
@@ -54,7 +57,7 @@ pub fn deny_effect(evidence: &Evidence) -> Option<DenyEffect> {
     if evidence.decision.outcome != DecisionOutcome::Deny {
         return None;
     }
-    if ran_instead(evidence) {
+    if ran_label(evidence).is_some() {
         return Some(DenyEffect::NotApplied);
     }
     let unclassified = gate::is_unclassified(evidence);
@@ -64,57 +67,89 @@ pub fn deny_effect(evidence: &Evidence) -> Option<DenyEffect> {
     }
 }
 
-/// A receipt of a call that had already run when it was evaluated.
-fn ran_instead(evidence: &Evidence) -> bool {
-    matches!(ToolUse::of(evidence), Ok(Some(tool_use)) if tool_use.stage != Stage::Asked)
+/// The OUTCOME column of a call that had already run when its receipt was
+/// written; `None` for any other receipt.
+fn ran_label(evidence: &Evidence) -> Option<&'static str> {
+    match ToolUse::of(evidence) {
+        Ok(Some(ToolUse::Ran { uncovered, .. })) => Some(match uncovered {
+            Uncovered::NeverAsked => "ran: never evaluated",
+            Uncovered::Changed { .. } => "ran: arguments changed",
+            Uncovered::Refused { .. } => "ran: had been refused",
+        }),
+        Ok(Some(ToolUse::Unread { .. })) => Some("ran: event not readable"),
+        _ => None,
+    }
 }
 
-/// A call that ran with arguments no receipt had evaluated must be one the
-/// policy lets run: ALLOW, or any decision in observe. `hook run` and
-/// `verify` both ask here.
-pub fn check_ran(evidence: &Evidence) -> Result<(), String> {
-    let Some(ToolUse {
-        stage: Stage::Ran { instead_of },
-        ..
-    }) = ToolUse::of(evidence)?
-    else {
-        return Ok(());
-    };
-    let outcome = evidence.decision.outcome;
-    let applied = mode_of(evidence) != Some(Mode::Observe.as_str());
-    if outcome == DecisionOutcome::Allow || (!applied && !gate::is_unclassified(evidence)) {
-        return Ok(());
+/// Whether `hook run` lets a call run on this decision: ALLOW, a consumed
+/// approval, or anything in observe but an unclassified call.
+fn lets_run(evidence: &Evidence) -> bool {
+    match evidence.decision.outcome {
+        DecisionOutcome::Allow => true,
+        DecisionOutcome::RequireApproval if evidence.context.contains_key(APPROVAL_CONTEXT_KEY) => {
+            true
+        }
+        _ => mode_of(evidence) == Some(Mode::Observe.as_str()) && !gate::is_unclassified(evidence),
     }
+}
+
+/// A call that ran and that no receipt covered must be one the policy lets
+/// run, and never one that had been refused or that could not be compared.
+/// `hook run` and `verify` both ask here.
+pub fn check_ran(evidence: &Evidence) -> Result<(), String> {
+    let uncovered = match ToolUse::of(evidence)? {
+        None | Some(ToolUse::Asked(_)) => return Ok(()),
+        Some(ToolUse::Unread { id }) => {
+            return Err(format!(
+                "a tool ran and its event could not be read, so what ran was not compared with what was evaluated (tool use {})",
+                id.as_deref().unwrap_or("unknown")
+            ));
+        }
+        Some(ToolUse::Ran { uncovered, .. }) => uncovered,
+    };
+    let they = match uncovered {
+        Uncovered::Refused { asked } => {
+            return Err(format!(
+                "the tool ran although receipt {asked} did not let it run"
+            ));
+        }
+        _ if lets_run(evidence) => return Ok(()),
+        Uncovered::NeverAsked => "were never evaluated before it ran".to_owned(),
+        Uncovered::Changed { asked } => {
+            format!("were changed after receipt {asked} evaluated the call")
+        }
+    };
     Err(format!(
-        "the tool ran with arguments the policy does not permit ({}): they {}",
-        decision_label(outcome),
-        instead_of.map_or("were never evaluated before it ran".to_owned(), |id| {
-            format!("were changed after receipt {id} evaluated the call")
-        })
+        "the tool ran with arguments the policy does not permit ({}): they {they}",
+        decision_label(evidence.decision.outcome)
     ))
 }
 
-/// The receipt id and arguments digest of the last evaluation of the tool
-/// call `id` before it ran. Reads the journal from its end.
-pub fn asked(home: &Home, id: &str) -> Result<Option<(String, String)>, String> {
-    let quoted = serde_json::to_string(id).map_err(|e| e.to_string())?;
+/// Why no receipt covers `call`, which ran; `None` when one does: the last
+/// evaluation of the same tool use has these arguments and let it run.
+/// Reads the journal from its end.
+pub fn uncovered(home: &Home, call: &ToolUseCall) -> Result<Option<Uncovered>, String> {
+    let quoted = serde_json::to_string(&call.id).map_err(|e| e.to_string())?;
     for file in journal::journal_files(&home.receipts_dir())?.iter().rev() {
         let text =
             fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.shown()))?;
         for line in text.lines().rev().filter(|line| line.contains(&quoted)) {
             let evidence = journal::parse_line(line)?.evidence;
-            if let Some(tool_use) = ToolUse::of(&evidence)?
-                && tool_use.id == id
-                && tool_use.stage == Stage::Asked
+            if let Some(ToolUse::Asked(before)) = ToolUse::of(&evidence)?
+                && before.id == call.id
             {
-                return Ok(Some((
-                    evidence.evidence_id.to_string(),
-                    tool_use.arguments_sha256,
-                )));
+                let asked = evidence.evidence_id.to_string();
+                return Ok(if !lets_run(&evidence) {
+                    Some(Uncovered::Refused { asked })
+                } else if before != *call {
+                    Some(Uncovered::Changed { asked })
+                } else {
+                    None
+                });
             }
         }
     }
-    Ok(None)
+    Ok(Some(Uncovered::NeverAsked))
 }
 
 pub fn decision_label(outcome: DecisionOutcome) -> &'static str {
@@ -185,8 +220,8 @@ pub fn render_table(
                     .get(&evidence.evidence_id.to_string())
                     .cloned()
                     .unwrap_or_else(|| {
-                        if ran_instead(&evidence) {
-                            "ran: arguments changed".into()
+                        if let Some(ran) = ran_label(&evidence) {
+                            ran.into()
                         } else if outcome == DecisionOutcome::RequireApproval && mode == "observe" {
                             "enforce would ask".into()
                         } else if outcome == DecisionOutcome::RequireApproval {
@@ -690,7 +725,7 @@ pub fn verify_journal_with(
         match checks.first_failure() {
             None if order.is_none() => {
                 report.ok += 1;
-                changed += usize::from(ran_instead(&entry.evidence));
+                changed += usize::from(ran_label(&entry.evidence).is_some());
                 verdict.verified = true;
                 *report
                     .by_mode

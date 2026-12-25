@@ -14,10 +14,11 @@
 //!
 //! Another hook can change the arguments after that decision
 //! (`updatedInput`), and Claude Code runs the changed ones. The two events
-//! after the tool carry what ran: when it is not what was evaluated,
-//! [`ran`] evaluates it and journals a second receipt, which `verify` fails
-//! when the policy does not permit it. That records the change; it cannot
-//! prevent it.
+//! after the tool carry what ran: when no receipt covers it, [`ran`]
+//! evaluates it and journals a second one, which `verify` fails when the
+//! policy does not permit it. An event that cannot be read gets a receipt
+//! that `verify` fails too ([`ran_unread`]). That records what happened; it
+//! cannot prevent it.
 //!
 //! `hook install` writes `.claude/settings.local.json`
 //! ([`local_settings_path`]) with an explicit `disableAllHooks: false`: that
@@ -25,16 +26,24 @@
 //! which could otherwise turn every hook off.
 
 use crate::{
-    gate::{Evaluator, Gate, Mode, Stage, ToolUse},
+    gate::{Evaluator, Gate, Mode, ToolUse, ToolUseCall},
     install::{self, WrapTarget},
     json::JsonValue,
     proxy::{self, CallDecision, ToolCall},
     receipts,
-    relay::GateOrError,
+    relay::{GateOrError, MAX_CLIENT_LINE_BYTES},
     store::Home,
+    unparsed::{MAX_TOLERANT_TOOL_CHARS, ParseErrorClass, UnparsedLine},
 };
-use serde_json::json;
+use praetore_core::Evidence;
+use serde::{
+    Deserializer,
+    de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor},
+};
+use serde_json::{json, value::RawValue};
+use sha2::{Digest, Sha256};
 use std::{
+    fmt,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -66,6 +75,8 @@ const MAX_TOOL_USE_ID_BYTES: usize = 256;
 pub const SETTINGS_KEYS: [&str; 2] = [DISABLE_KEY, HOOKS_KEY];
 /// Exit code Claude Code reads as "block this call"; stderr is the reason.
 const BLOCK: i32 = 2;
+/// For a failure that may come before or after the tool.
+const UNKNOWN: &str = "If the tool had not run yet, it was refused (fail closed)";
 
 /// What `hook run` tells Claude Code about one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,36 +91,118 @@ pub enum Answer {
 /// One event of [`EVENTS`].
 struct Event {
     call: ToolCall,
-    /// The tool use, as an evaluation before it ran names it.
-    tool_use: ToolUse,
+    tool_use: ToolUseCall,
     /// The tool already ran, with these arguments.
     ran: bool,
 }
 
-fn parse_event(input: &[u8]) -> Result<Event, String> {
-    let text = std::str::from_utf8(input).map_err(|_| "the event is not UTF-8")?;
-    let event = JsonValue::parse(text).map_err(|e| format!("the event is not strict JSON: {e}"))?;
-    let text_of = |key: &str| event.get(key).and_then(JsonValue::as_str);
-    let ran = match text_of("hook_event_name") {
-        Some("PreToolUse") => false,
-        Some("PostToolUse" | "PostToolUseFailure") => true,
-        _ => return Err(format!("the event is not one of {}", EVENTS.join(", "))),
+/// An event that is not an [`Event`], with what could be read of it.
+struct Unreadable {
+    /// [`Event::ran`], when the event says which one it is.
+    ran: Option<bool>,
+    id: Option<String>,
+    tool: Option<String>,
+    error: String,
+}
+
+/// The members of an event that decide something, as written. Any other
+/// member (`tool_response`) is only stepped over: a lone surrogate, its depth
+/// and its size do not keep these from being read.
+#[derive(Default)]
+struct Members<'a> {
+    event: Option<&'a RawValue>,
+    id: Option<&'a RawValue>,
+    tool: Option<&'a RawValue>,
+    input: Option<&'a RawValue>,
+}
+
+/// Fills [`Members`], which keeps what was read before an error.
+impl<'de> DeserializeSeed<'de> for &mut Members<'de> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for &mut Members<'de> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            let member = match key.as_str() {
+                "hook_event_name" => &mut self.event,
+                "tool_use_id" => &mut self.id,
+                "tool_name" => &mut self.tool,
+                "tool_input" => &mut self.input,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            if member.replace(map.next_value()?).is_some() {
+                // Neither of the two values was read.
+                *member = None;
+                return Err(serde::de::Error::custom(format!(
+                    "duplicate object key {key:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_event(input: &[u8]) -> Result<Event, Unreadable> {
+    let mut members = Members::default();
+    let mut deserializer = serde_json::Deserializer::from_slice(input);
+    let whole = (&mut members)
+        .deserialize(&mut deserializer)
+        .and_then(|()| deserializer.end())
+        .map_err(|e| e.to_string());
+    let text = |member: Option<&RawValue>| match JsonValue::parse(member?.get()) {
+        Ok(JsonValue::String(text)) => Some(text),
+        _ => None,
     };
-    let id = text_of("tool_use_id")
-        .filter(|id| !id.is_empty() && id.len() <= MAX_TOOL_USE_ID_BYTES)
-        .ok_or("the event has no usable tool_use_id")?;
-    let tool = text_of("tool_name").ok_or("the event has no tool_name")?;
-    let arguments = event
-        .get("tool_input")
-        .ok_or("the event has no tool_input")?
-        .to_value();
-    Ok(Event {
-        tool_use: ToolUse::asked(id, &arguments),
-        call: ToolCall {
-            id: None,
-            params: json!({"name": tool, "arguments": arguments}),
-        },
+    let ran = match text(members.event).as_deref() {
+        Some("PreToolUse") => Some(false),
+        Some("PostToolUse" | "PostToolUseFailure") => Some(true),
+        _ => None,
+    };
+    let id = text(members.id).filter(|id| !id.is_empty() && id.len() <= MAX_TOOL_USE_ID_BYTES);
+    let tool = text(members.tool);
+    let arguments = members
+        .input
+        .ok_or_else(|| "the event has no tool_input".to_owned())
+        .and_then(|input| match input.get() {
+            raw if raw.len() > MAX_CLIENT_LINE_BYTES => {
+                Err(format!("tool_input is over {MAX_CLIENT_LINE_BYTES} bytes"))
+            }
+            raw => JsonValue::parse(raw),
+        });
+    let event = || {
+        whole?;
+        let ran = ran.ok_or_else(|| format!("the event is not one of {}", EVENTS.join(", ")))?;
+        let id = id.as_deref().ok_or("the event has no usable tool_use_id")?;
+        let tool = tool.as_deref().ok_or("the event has no tool_name")?;
+        let arguments = arguments?.to_value();
+        Ok(Event {
+            tool_use: ToolUseCall::new(id, &arguments),
+            call: ToolCall {
+                id: None,
+                params: json!({"name": tool, "arguments": arguments}),
+            },
+            ran,
+        })
+    };
+    event().map_err(|error: String| Unreadable {
         ran,
+        id,
+        tool,
+        error,
     })
 }
 
@@ -130,39 +223,71 @@ fn answer(call: &ToolCall, mode: Mode, evaluator: &mut dyn Evaluator) -> Answer 
     }
 }
 
-/// Compares what ran with what was evaluated. Arguments no receipt had
-/// evaluated are evaluated now and get their own receipt. `Err` is what
-/// Claude reads: the tool cannot be undone.
+/// Compares what ran with what was evaluated. A call no receipt covers is
+/// evaluated now and gets its own. `Err` is what Claude reads: the tool
+/// cannot be undone.
 fn ran(home: &Home, mode: Mode, event: Event) -> Result<(), String> {
-    let Event {
-        call, mut tool_use, ..
-    } = event;
-    let asked = receipts::asked(home, &tool_use.id)?;
-    if let Some((_, digest)) = &asked
-        && *digest == tool_use.arguments_sha256
-    {
+    let Some(uncovered) = receipts::uncovered(home, &event.tool_use)? else {
         return Ok(());
-    }
-    tool_use.stage = Stage::Ran {
-        instead_of: asked.map(|(id, _)| id),
     };
     let evidence = Gate::load(home, mode)?
-        .for_tool_use(tool_use)
-        .record_ran(SERVER, &call.params)
+        .for_tool_use(ToolUse::Ran {
+            call: event.tool_use,
+            uncovered,
+        })
+        .record_ran(SERVER, &event.call.params)
         .map_err(|error| error.to_string())?;
-    receipts::check_ran(&evidence)
+    checked(&evidence)
+}
+
+/// Records that a call ran and cannot be compared, so that `verify` fails.
+fn ran_unread(home: &Home, mode: Mode, input: &[u8], event: Unreadable) -> Result<(), String> {
+    let unparsed = UnparsedLine {
+        line_sha256: hex::encode(Sha256::digest(input)),
+        line_len: input.len(),
+        parse_error: ParseErrorClass::of(input, &event.error),
+        tolerant_tools: event
+            .tool
+            .iter()
+            .map(|tool| crate::shown::bounded(tool, MAX_TOLERANT_TOOL_CHARS))
+            .collect(),
+        may_name_safety: false,
+    };
+    let evidence = Gate::load(home, mode)?
+        .for_tool_use(ToolUse::Unread { id: event.id })
+        .record_unread(SERVER, &unparsed)
+        .map_err(|error| format!("{}; and no receipt says so: {error}", event.error))?;
+    checked(&evidence).map_err(|error| format!("{error}: {}", event.error))
+}
+
+fn checked(evidence: &Evidence) -> Result<(), String> {
+    receipts::check_ran(evidence)
         .map_err(|error| format!("{error}. Evidence id: {}", evidence.evidence_id))
 }
 
 /// What `hook run` does with one event; `Err` is the text of exit 2.
 fn handle(home: &Home, mode: Mode, input: &[u8]) -> Result<(), String> {
-    let event = parse_event(input).map_err(|error| {
-        format!("PRÆTORE could not read this tool call, so it was refused (fail closed): {error}")
-    })?;
+    let after = |error| format!("PRÆTORE, after the call: {error}");
+    let event = match parse_event(input) {
+        Ok(event) => event,
+        Err(event) => {
+            return match event.ran {
+                Some(true) => ran_unread(home, mode, input, event).map_err(after),
+                Some(false) => Err(format!(
+                    "PRÆTORE could not read this tool call, so it was refused (fail closed): {}",
+                    event.error
+                )),
+                None => Err(format!(
+                    "PRÆTORE could not read this event. {UNKNOWN}: {}",
+                    event.error
+                )),
+            };
+        }
+    };
     if event.ran {
-        return ran(home, mode, event).map_err(|error| format!("PRÆTORE, after the call: {error}"));
+        return ran(home, mode, event).map_err(after);
     }
-    let gate = Gate::load(home, mode).map(|gate| gate.for_tool_use(event.tool_use));
+    let gate = Gate::load(home, mode).map(|gate| gate.for_tool_use(ToolUse::Asked(event.tool_use)));
     match answer(&event.call, mode, &mut GateOrError(gate)) {
         Answer::Proceed { .. } => Ok(()),
         Answer::Block(text) => Err(text),
@@ -176,31 +301,21 @@ fn exit_code(outcome: impl FnOnce() -> Result<(), String>, stderr: &mut dyn Writ
     let text = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(outcome)) {
         Ok(Ok(())) => return 0,
         Ok(Err(text)) => text,
-        Err(_) => "PRÆTORE failed on this tool call, so it was refused (fail closed).".into(),
+        Err(_) => format!("PRÆTORE failed on this event. {UNKNOWN}."),
     };
     // Blocks with or without a reader for the reason.
     let _ = writeln!(stderr, "{text}");
     BLOCK
 }
 
-/// `hook run`: answers the event on stdin.
+/// `hook run`: answers the event on stdin. Claude Code already holds it, so
+/// only `tool_input` has a limit of size.
 pub fn run(home: &Home, mode: Mode) -> i32 {
     let outcome = || {
-        let limit = crate::relay::MAX_CLIENT_LINE_BYTES;
         let mut input = Vec::new();
-        match std::io::stdin()
-            .lock()
-            .take(limit as u64 + 1)
-            .read_to_end(&mut input)
-        {
-            Err(error) => Err(format!(
-                "PRÆTORE could not read this tool call, so it was refused (fail closed): {error}"
-            )),
-            Ok(_) if input.len() > limit => Err(format!(
-                "PRÆTORE refused this tool call: it is over {limit} bytes."
-            )),
-            Ok(_) => handle(home, mode, &input),
-        }
+        // What was read before an error is an incomplete event.
+        let _ = std::io::stdin().lock().read_to_end(&mut input);
+        handle(home, mode, &input)
     };
     exit_code(outcome, &mut std::io::stderr())
 }
@@ -316,13 +431,13 @@ pub fn find(doc: &JsonValue) -> Vec<Installed> {
 
 /// The other hooks of a settings document that can change a call after
 /// `hook run` evaluated it. Whether they do is not in the file. One that
-/// only takes MCP tools is left out.
+/// takes only MCP tools is left out.
 pub fn rewriters(doc: &JsonValue) -> Vec<String> {
     let mut found = Vec::new();
     for event in REWRITE_EVENTS {
         for group in groups(doc, event) {
             let matcher = group.get("matcher").and_then(JsonValue::as_str);
-            if matcher.is_some_and(|matcher| matcher.starts_with("mcp__")) {
+            if matcher.is_some_and(only_mcp_tools) {
                 continue;
             }
             for handler in handlers(group) {
@@ -336,6 +451,15 @@ pub fn rewriters(doc: &JsonValue) -> Vec<String> {
         }
     }
     found
+}
+
+/// Whether a matcher cannot match a tool of Claude Code. It is a list
+/// separated by `|` or `,`, or an unanchored regular expression. When every
+/// piece starts with `mcp__`, so does every alternative of either.
+fn only_mcp_tools(matcher: &str) -> bool {
+    matcher
+        .split(['|', ','])
+        .all(|piece| piece.trim().starts_with("mcp__"))
 }
 
 /// The value of `disableAllHooks` in a settings document.
@@ -541,7 +665,6 @@ mod tests {
     use crate::{
         gate::{ForwardedCall, GateError, Verdict},
         journal::JournalError,
-        unparsed::UnparsedLine,
     };
     use praetore_core::DecisionOutcome;
     use serde_json::Value;
@@ -572,6 +695,7 @@ mod tests {
         parse_event(
             br#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_use_id":"t","tool_input":{"file_path":"/p/.env"}}"#,
         )
+        .map_err(|event| event.error)
         .unwrap()
         .call
     }
@@ -587,6 +711,8 @@ mod tests {
             "RunsOnlyWhenPermitted ==",
             "WhatRanIsOnRecord ==",
             "VerifyFailsOnAnUnpermittedRun ==",
+            "VerifyFailsOnARefusedRun ==",
+            "VerifyFailsOnAnUnreadRun ==",
         ] {
             assert!(spec.contains(name), "the spec no longer defines {name}");
         }
@@ -657,6 +783,29 @@ mod tests {
                 let got = answer(&asked(), mode, &mut Fixed(Err(error.clone())));
                 assert!(matches!(got, Answer::Block(_)), "{mode:?} {error:?}");
             }
+        }
+    }
+
+    #[test]
+    fn only_a_matcher_that_takes_no_tool_of_claude_code_is_left_out() {
+        for (matcher, listed) in [
+            (r#""mcp__fs__write""#, false),
+            (r#""mcp__fs__.*""#, false),
+            (r#""mcp__a|mcp__b, mcp__c""#, false),
+            (r#""mcp__x|Read""#, true),
+            (r#""mcp__x, Read""#, true),
+            (r#""mcp__(x|.*)|Read""#, true),
+            (r#""mcp__x|""#, true),
+            (r#"".*mcp__x""#, true),
+            (r#""*""#, true),
+            (r#""""#, true),
+            ("null", true),
+        ] {
+            let doc = JsonValue::parse(&format!(
+                r#"{{"hooks":{{"PreToolUse":[{{"matcher":{matcher},"hooks":[{{"command":"x"}}]}}]}}}}"#
+            ))
+            .unwrap();
+            assert_eq!(!rewriters(&doc).is_empty(), listed, "{matcher}");
         }
     }
 

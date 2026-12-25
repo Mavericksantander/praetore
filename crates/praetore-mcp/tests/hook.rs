@@ -4,7 +4,11 @@
 #![cfg(unix)]
 
 use praetore_core::{DecisionOutcome, Evidence};
-use praetore_mcp::{receipts, store::Home};
+use praetore_mcp::{
+    gate::{Gate, Journal, Mode, ToolUse, ToolUseCall},
+    receipts,
+    store::Home,
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -193,6 +197,10 @@ impl Fixture {
     }
 }
 
+fn over_the_limit() -> String {
+    "x".repeat(praetore_mcp::relay::MAX_CLIENT_LINE_BYTES)
+}
+
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -296,7 +304,7 @@ fn every_failure_blocks_in_both_modes() {
         let fx = Fixture::new();
         fx.install(mode);
         let event = String::from_utf8(fx.read_event("README.md")).unwrap();
-        let bad: [(&str, Vec<u8>); 10] = [
+        let bad: [(&str, Vec<u8>); 11] = [
             ("empty", Vec::new()),
             ("not JSON", b"{".to_vec()),
             ("not UTF-8", b"\xff".to_vec()),
@@ -314,6 +322,10 @@ fn every_failure_blocks_in_both_modes() {
             ),
             ("no tool name", event.replace("tool_name", "x").into()),
             ("no tool input", event.replace("tool_input", "x").into()),
+            (
+                "lone surrogate",
+                event.replace("README.md", "\\ud83d").into(),
+            ),
             (
                 "duplicate key",
                 event.replacen('{', r#"{"tool_name":"Glob","#, 1).into(),
@@ -341,16 +353,14 @@ fn every_failure_blocks_in_both_modes() {
     }
 }
 
-/// The event is valid JSON, so only the size refuses it.
+/// Valid JSON, so only the size refuses it.
 #[test]
-fn an_event_over_the_limit_is_blocked() {
+fn arguments_over_the_limit_are_blocked() {
     let fx = Fixture::new();
     fx.install("observe");
-    let mut event = fx.read_event("README.md");
-    event.resize(praetore_mcp::relay::MAX_CLIENT_LINE_BYTES + 1, b' ');
-    let out = fx.claude_code(&event);
+    let out = fx.claude_code(&fx.read_event(&over_the_limit()));
     assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(stderr(&out).contains("it is over"), "{out:?}");
+    assert!(stderr(&out).contains("tool_input is over"), "{out:?}");
     assert!(fx.receipts().is_empty());
 }
 
@@ -396,6 +406,202 @@ fn a_denied_call_that_ran_instead_of_the_evaluated_one_fails_verify() {
         let table = fx.ok(&["receipts", "--dir", fx.dir()]);
         assert!(table.contains("ran: arguments changed"), "{table}");
     }
+}
+
+/// What a tool returns is not compared, so nothing in it can keep the
+/// arguments from being compared.
+#[test]
+fn no_tool_response_prevents_the_comparison() {
+    let fx = Fixture::new();
+    fx.allow_read("readme", "README.md");
+    fx.install("enforce");
+    let responses: [(&str, Vec<u8>); 5] = [
+        ("lone surrogate", br#""\ud83d""#.to_vec()),
+        ("depth", [vec![b'['; 300], vec![b']'; 300]].concat()),
+        ("size", format!("{:?}", over_the_limit()).into()),
+        ("not UTF-8", b"\"\xff\"".to_vec()),
+        ("duplicate keys", br#"{"a":1,"a":2}"#.to_vec()),
+    ];
+    for (label, response) in responses {
+        let after = |file| {
+            let event = fx.event("PostToolUse", label, file);
+            fx.claude_code(&[b"{\"tool_response\":", &response[..], b",", &event[1..]].concat())
+        };
+        fx.claude_code(&fx.event("PreToolUse", label, "README.md"));
+        let before = fx.receipts().len();
+        let same = after("README.md");
+        assert_eq!(same.status.code(), Some(0), "{label}: {}", stderr(&same));
+        assert_eq!(fx.receipts().len(), before, "{label}");
+        let changed = after(".env");
+        assert_eq!(changed.status.code(), Some(2), "{label}");
+        assert!(
+            stderr(&changed).contains("does not permit (DENY)"),
+            "{label}"
+        );
+        assert_eq!(fx.receipts().len(), before + 1, "{label}");
+    }
+    let (code, text) = fx.verify();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("5 verified, 5 failed"), "{text}");
+}
+
+#[test]
+fn a_call_that_ran_and_cannot_be_read_fails_verify() {
+    for mode in ["observe", "enforce"] {
+        let fx = Fixture::new();
+        fx.install(mode);
+        let event = String::from_utf8(fx.event("PostToolUse", "t", "README.md")).unwrap();
+        let with = |member: &str| event.replacen('}', &format!("}},{member}"), 1);
+        let bad = [
+            ("arguments", event.replace("README.md", "\\ud83d"), true),
+            ("size", event.replace("README.md", &over_the_limit()), true),
+            ("no arguments", event.replace("tool_input", "x"), true),
+            ("no name", event.replace("tool_name", "x"), true),
+            ("no id", event.replace("tool_use_id", "x"), false),
+            (
+                "long id",
+                event.replace("\"t\"", &format!("{:?}", "t".repeat(257))),
+                false,
+            ),
+            ("cut", event[..event.len() - 1].to_owned(), true),
+            ("more after it", format!("{event} x"), true),
+            ("not JSON", with(r#""tool_response":nope"#), false),
+            ("duplicate key", with(r#""tool_input":{}"#), false),
+        ];
+        for (n, (label, input, id)) in bad.iter().enumerate() {
+            let out = fx.claude_code(input.as_bytes());
+            let text = stderr(&out);
+            assert_eq!(out.status.code(), Some(2), "{mode} {label}: {text}");
+            assert!(
+                text.contains("after the call: a tool ran") && !text.contains("refused"),
+                "{mode} {label}: {text}"
+            );
+            let receipts = fx.receipts();
+            assert_eq!(receipts.len(), n + 1, "{mode} {label}");
+            assert_eq!(
+                ToolUse::of(&receipts[n]).unwrap().unwrap(),
+                ToolUse::Unread {
+                    id: id.then(|| "t".to_owned())
+                },
+                "{mode} {label}"
+            );
+            assert_eq!(
+                receipts::deny_effect(&receipts[n]).unwrap().label(),
+                "not_applied"
+            );
+        }
+        let (code, text) = fx.verify();
+        assert_eq!(code, Some(1), "{mode}: {text}");
+        assert!(text.contains("0 verified, 10 failed"), "{mode}: {text}");
+        let table = fx.ok(&["receipts", "--dir", fx.dir()]);
+        assert!(table.contains("ran: event not readable"), "{table}");
+
+        // Not known to be before or after the tool: nothing is claimed.
+        let both = event.replacen('{', r#"{"hook_event_name":"PreToolUse","#, 1);
+        for input in ["{", &both] {
+            let out = fx.claude_code(input.as_bytes());
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(
+                stderr(&out).contains("If the tool had not run yet"),
+                "{out:?}"
+            );
+        }
+        assert_eq!(fx.receipts().len(), 10);
+    }
+}
+
+/// The same arguments are enough only when that decision let the call run,
+/// which is what the exit code before the tool said.
+#[test]
+fn a_refused_call_that_ran_fails_verify() {
+    for mode in ["observe", "enforce"] {
+        for decision in ["allow", "deny", "require-approval"] {
+            let fx = Fixture::new();
+            fx.install(mode);
+            fx.ok(&[
+                "policy",
+                decision,
+                "--id",
+                "r",
+                "--server",
+                "claude-code",
+                "--tool",
+                "Read",
+                "--dir",
+                fx.dir(),
+            ]);
+            let let_run = fx.read("README.md").status.code() == Some(0);
+            assert_eq!(let_run, mode == "observe" || decision == "allow");
+            let out = fx.claude_code(&fx.event("PostToolUse", "t", "README.md"));
+            if let_run {
+                assert_eq!(out.status.code(), Some(0), "{mode} {decision}: {out:?}");
+                assert_eq!(fx.receipts().len(), 1);
+                assert_eq!(fx.verify().0, Some(3));
+                continue;
+            }
+            assert_eq!(out.status.code(), Some(2), "{mode} {decision}: {out:?}");
+            assert!(stderr(&out).contains("did not let it run"), "{out:?}");
+            assert_eq!(fx.receipts().len(), 2);
+            let (code, text) = fx.verify();
+            assert_eq!(code, Some(1), "{mode} {decision}: {text}");
+            let table = fx.ok(&["receipts", "--dir", fx.dir()]);
+            assert!(table.contains("ran: had been refused"), "{table}");
+        }
+    }
+    // Observe refuses a call the policy does not classify.
+    let fx = Fixture::new();
+    fx.install("observe");
+    for event in ["PreToolUse", "PostToolUse"] {
+        let event = String::from_utf8(fx.event(event, "t", "README.md")).unwrap();
+        let out = fx.claude_code(event.replace("\"Read\"", "\"safety:x\"").as_bytes());
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+    assert_eq!(fx.receipts().len(), 2);
+    assert_eq!(fx.verify().0, Some(1));
+    // Also when what ran is something the policy allows.
+    let fx = Fixture::new();
+    fx.allow_read("readme", "README.md");
+    fx.install("enforce");
+    assert_eq!(fx.read(".env").status.code(), Some(2));
+    let out = fx.claude_code(&fx.event("PostToolUse", "t", "README.md"));
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(fx.verify().0, Some(1));
+}
+
+/// The receipt of a call let through by an approval is REQUIRE_APPROVAL and
+/// names the approval. It is written here directly: no approval is made.
+#[test]
+fn a_call_let_run_by_an_approval_was_not_refused() {
+    let fx = Fixture::new();
+    fx.install("enforce");
+    fx.ok(&[
+        "policy",
+        "require-approval",
+        "--id",
+        "ask",
+        "--server",
+        "claude-code",
+        "--tool",
+        "Read",
+        "--dir",
+        fx.dir(),
+    ]);
+    let home = Home::new(fx.dir.clone());
+    let arguments = json!({"file_path": fx.project.join("README.md")});
+    let evidence = Gate::load(&home, Mode::Enforce)
+        .unwrap()
+        .for_tool_use(ToolUse::Asked(ToolUseCall::new("t", &arguments)))
+        .evaluate_evidence_with(
+            "claude-code",
+            &json!({"name": "Read", "arguments": arguments}),
+            Some("approval"),
+        )
+        .unwrap();
+    assert_eq!(evidence.decision.outcome, DecisionOutcome::RequireApproval);
+    Journal::new(&home).record(&evidence).unwrap();
+    let out = fx.claude_code(&fx.event("PostToolUse", "t", "README.md"));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(fx.receipts().len(), 1);
 }
 
 /// AskUserQuestion gets the person's answers in its arguments, and a hook

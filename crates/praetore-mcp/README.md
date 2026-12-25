@@ -434,7 +434,9 @@ sent to the hook: `wrap` governs those.
   when the policy does not permit what ran, `verify` fails and Claude is
   told; otherwise `verify` warns. This detects the change and does not
   prevent it. `doctor` lists the other hooks that could do it. The person's
-  answers to `AskUserQuestion` are such a change too.
+  answers to `AskUserQuestion` are such a change too. `verify` also fails,
+  in both modes, when a call that was refused ran anyway, and when the event
+  after the tool cannot be read.
 * **Receipts keep the arguments**, up to 8 KiB, in plain text in `DIR`: the
   content of a `Write`, the text of an `Edit`, a `Bash` command, with any
   password in them. Over 8 KiB only their digest is kept.
@@ -1368,7 +1370,9 @@ missing head a failure (exit 1).
   * A call that another hook changed is found after it ran, not blocked. If
     the hook after the tool does not run (killed, timed out, session ended),
     Claude Code tells Claude at most, there is no receipt of the change, and
-    `verify` does not see it.
+    `verify` does not see it. The same is true of an event so broken that it
+    does not say whether the tool ran, and when `DIR` cannot be read or its
+    journal takes no receipt.
   * `doctor` does not check the version of Claude Code. It reads files: the
     `claude` on `PATH` may not be the one that runs the project (Claude
     Desktop brings its own), and Claude Code documents no variable that
